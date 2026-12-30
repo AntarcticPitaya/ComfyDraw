@@ -1,0 +1,332 @@
+/* Desktop-only dialogs. Keep the sheet's existing .show state and the phone layout. */
+body.desk-desktop :is(.sheet-mask,.picker-mask,.ui-dialog-mask) {
+  background:#20273d53;
+  backdrop-filter:blur(5px);
+  opacity:0;
+  visibility:hidden;
+  pointer-events:none;
+  transition:opacity .18s ease,visibility .18s;
+}
+body.desk-desktop :is(.sheet-mask,.picker-mask,.ui-dialog-mask).show {
+  opacity:1;visibility:visible;pointer-events:auto
+}
+body.desk-desktop :is(.sheet,.picker-sheet,.ui-dialog-card) {
+  --dim:#606b80;
+  --hint:#616c80;
+  --soft:#f5f6fb;
+  --tint:#efedff;
+  --violet:#5342c7;
+  --danger:#af354c;
+  --space:24px;
+  --edge:clamp(12px,3vh,30px);
+  overflow:hidden;
+  background:var(--card);
+  color:var(--txt);
+  border:1px solid #e6e8f1;
+  border-radius:20px;
+  box-shadow:0 24px 80px #191e3933,0 4px 18px #1b244414;
+  font-size:14px;
+  line-height:1.55;
+  text-align:left;
+}
+body.desk-desktop[data-theme="dark"] :is(.sheet-mask,.picker-mask,.ui-dialog-mask) {
+  background:#06090c99;
+}
+body.desk-desktop[data-theme="dark"] :is(.sheet,.picker-sheet,.ui-dialog-card) {
+  --dim:var(--txt3);
+  --hint:var(--txt3);
+  --soft:var(--card-hi);
+  --tint:var(--accent-soft);
+  --violet:var(--accent);
+  --danger:var(--rose);
+  --dialog-hover:var(--line);
+  --dialog-highlight:var(--accent-soft);
+  --dialog-active-line:#528d7e;
+  --dialog-danger-hover:#59323c;
+  --dialog-field:var(--field);
+  border-color:var(--line);
+  box-shadow:0 24px 80px #03060877,0 4px 18px #03060844;
+}
+body.desk-desktop :is(.sheet,.picker-sheet) {
+  position:fixed;
+  inset:50% auto auto 50%;
+  width:min(var(--dialog-width,720px),calc(100vw - 2 * var(--edge)));
+  max-height:calc(100vh - 2 * var(--edge))!important;
+  padding:0;
+  visibility:hidden;
+  opacity:0;
+  pointer-events:none;
+  transform:translate(-50%,calc(-50% + 8px)) scale(.98);
+  transition:opacity .16s,visibility .2s,transform .2s cubic-bezier(.18,.8,.25,1);
+}
+body.desk-desktop :is(.sheet,.picker-sheet).show {
+  opacity:1;visibility:visible;pointer-events:auto;
+  transform:translate(-50%,-50%);
+}
+body.desk-desktop :is(.sheet-handle,.picker-handle) {display:none}
+body.desk-desktop :is(.sheet-head,.picker-head) {
+  color:var(--txt);flex:none;gap:12px;border-color:var(--line-soft);
+  padding:18px var(--space);
+}
+body.desk-desktop :is(.sheet-title,.picker-head,.ui-dialog-title) {
+  color:var(--txt);font-size:18px;line-height:1.4;font-weight:650;letter-spacing:0;overflow-wrap:anywhere
+}
+body.desk-desktop .llm-sheet-sub {
+  color:var(--hint);max-width:none;font-size:13px;overflow-wrap:anywhere
+}
+body.desk-desktop .sheet-head .icon-btn {
+  width:32px;height:32px;flex:none;display:grid;place-items:center;
+  padding:0;border:0;border-radius:10px;font-size:15px;color:var(--hint);background:var(--soft)
+}
+body.desk-desktop :is(.sheet-body,.llm-builtin-skill-body,.picker-list) {
+  flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;
+  padding:18px var(--space);
+}
+body.desk-desktop .sheet-foot {
+  display:flex!important;justify-content:flex-end;gap:10px;flex:none;
+  padding:14px var(--space);border-color:var(--line-soft);
+}
+body.desk-desktop :is(.sheet,.ui-dialog-card) button {
+  cursor:pointer;transition:transform .15s,background-color .15s,border-color .15s,color .15s
+}
+body.desk-desktop :is(.sheet,.ui-dialog-card) button:active:not(:disabled) {transform:scale(.975)}
+body.desk-desktop .sheet-foot .btn,
+body.desk-desktop .ui-dialog-card .ui-dialog-btn {
+  width:auto;min-width:94px;flex:none!important;min-height:38px;height:auto;
+  padding:8px 18px;border:0;border-radius:10px;color:var(--txt2);background:var(--soft);
+  font-size:14px;line-height:1.5;font-weight:600;box-shadow:none;
+}
+body.desk-desktop :is(.sheet-head .icon-btn,.ui-dialog-btn.cancel,.sheet-foot .btn:not(.primary)):hover {
+  background:var(--dialog-hover,#e9ecf5);color:var(--txt)
+}
+body.desk-desktop .sheet-foot .btn.primary,
+body.desk-desktop .ui-dialog-card .ui-dialog-btn.confirm {
+  background:var(--accent);color:var(--ink)
+}
+body.desk-desktop .sheet-foot .btn.primary:hover,
+body.desk-desktop .ui-dialog-card .ui-dialog-btn.confirm:hover {background:var(--violet)}
+body.desk-desktop .sheet :is(.api-help,.llm-skill-field-help,.llm-card-import-row span,
+  .llm-switch-row small,.llm-skill-action small,.llm-card-section-title small,
+  .llm-skill-list-head small,.llm-session-main span,.llm-card-option-copy small,
+  .llm-card-option-desc,.llm-skill-desc,.llm-skill-note,.llm-skill-empty span,
+  .llm-skill-field-label span,.llm-inject-label span:last-child),
+body.desk-desktop #llmSkillsSummary {
+  color:var(--hint);font-size:12.5px;line-height:1.6
+}
+body.desk-desktop .sheet :is(.llm-skill-action b,.llm-skill-title b,.llm-skill-list-head>span,
+  .llm-skill-note b,.llm-skill-empty b,.llm-builtin-master b,.llm-skill-summary-row span,
+  .llm-switch-row b,.llm-skill-field-label label,.llm-inject-label,.llm-card-option-title b,
+  .llm-card-section-title>span,.llm-session-main b,.llm-card-import-row b) {
+  color:var(--txt);font-size:14px;line-height:1.5;overflow-wrap:anywhere
+}
+body.desk-desktop .sheet :is(.llm-switch-row,.llm-card-import-row,.llm-skill-summary,
+  .llm-skill-note,.llm-skill-empty,.llm-builtin-master,.llm-card-empty) {
+  padding:13px 16px;background:var(--soft);border:1px solid var(--line-soft);border-radius:12px
+}
+body.desk-desktop .sheet .llm-switch-ui {background:var(--switch-track)}
+body.desk-desktop .sheet .llm-switch-ui::after {background:var(--switch-knob);box-shadow:0 2px 5px #3038562b}
+body.desk-desktop .sheet input:checked+.llm-switch-ui {background:var(--accent)}
+body.desk-desktop .sheet input:checked+.llm-switch-ui::after {background:var(--ink)}
+body.desk-desktop .sheet input:focus-visible+.llm-switch-ui {outline:2px solid var(--violet);outline-offset:3px}
+
+/* Picker and confirmation. */
+body.desk-desktop .picker-sheet {--dialog-width:510px}
+body.desk-desktop .picker-list {padding:10px 12px}
+body.desk-desktop .picker-item {
+  padding:11px 14px;border-radius:10px;min-height:44px;transition:background-color .16s
+}
+body.desk-desktop .picker-item:hover {background:var(--soft)}
+body.desk-desktop .picker-item.on {background:var(--tint)}
+body.desk-desktop .picker-item.on .picker-item-text {color:var(--violet);font-weight:650}
+body.desk-desktop .ui-dialog-card {
+  width:min(100%,460px);padding:var(--space);overflow:auto;
+  transition:transform .22s cubic-bezier(.18,.8,.25,1),opacity .18s;
+}
+body.desk-desktop .ui-dialog-message {color:var(--txt2);font-size:14px;overflow-wrap:anywhere}
+body.desk-desktop .ui-dialog-actions {display:flex;justify-content:flex-end;flex-wrap:wrap;margin-top:23px}
+body.desk-desktop .ui-dialog-icon:is(.danger,.exit) {background:var(--danger-soft,#ffedf1);color:var(--danger);box-shadow:none}
+body.desk-desktop .ui-dialog-card .ui-dialog-btn.confirm.danger {background:var(--danger)}
+body.desk-desktop .ui-dialog-card .ui-dialog-btn.confirm.danger:hover {background:#982840}
+body.desk-desktop[data-theme="dark"] .ui-dialog-card .ui-dialog-btn.confirm.danger {color:#37151f}
+body.desk-desktop[data-theme="dark"] .ui-dialog-card .ui-dialog-btn.confirm.danger:hover {background:#f29bac}
+
+/* Character cards, active conversations and imported files. */
+body.desk-desktop .llm-card-sheet {--dialog-width:900px}
+body.desk-desktop .sheet :is(.llm-card-import-row button,.llm-card-section-title button,
+  .llm-skill-card-foot button,.llm-builtin-skill-tabs button,.lora-row .del) {
+  padding:6px 12px;font-size:13px;line-height:1.5;font-weight:600;border-radius:9px;
+  color:var(--violet);background:var(--tint);border:none;
+}
+body.desk-desktop .sheet :is(.llm-card-import-row button,.llm-card-section-title button,
+  .llm-skill-card-foot button,.llm-builtin-skill-tabs button,.lora-row .del):hover {background:var(--dialog-highlight,#e2ddff)}
+body.desk-desktop .sheet :is(.llm-session-row,.llm-card-option,.llm-skill-card) {
+  background:var(--card);border:1px solid var(--line);box-shadow:none;min-width:0;
+  transition:background-color .17s,border-color .17s
+}
+body.desk-desktop .sheet :is(.llm-session-row,.llm-card-option,.llm-skill-card):hover {
+  background:var(--dialog-hover,#fafaff);border-color:var(--dialog-active-line,#c1baf5)
+}
+body.desk-desktop .sheet :is(.llm-session-row.active,.llm-card-option.selected,.llm-skill-card.on) {
+  background:var(--dialog-highlight,#f5f3ff);border-color:var(--dialog-active-line,#ac9ff2)
+}
+body.desk-desktop .llm-card-sheet :is(.llm-card-option-main,.llm-session-main) {padding:12px}
+body.desk-desktop .llm-card-sheet :is(.llm-card-option-main,.llm-session-main):focus-visible {outline-offset:-3px}
+body.desk-desktop .llm-card-sheet .llm-card-avatar {background:var(--accent);color:var(--ink);box-shadow:none}
+body.desk-desktop .llm-card-sheet .llm-card-avatar.character {background:#5376ac;color:white}
+body.desk-desktop .llm-card-sheet .llm-card-option-title i,
+body.desk-desktop .llm-card-sheet .llm-card-session-count {color:var(--violet);font-size:12px}
+body.desk-desktop .llm-card-sheet .llm-card-selected-mark {color:var(--accent);font-size:17px}
+body.desk-desktop .llm-card-sheet .llm-card-empty {font-size:13px;color:var(--hint)}
+body.desk-desktop .llm-card-sheet .llm-session-main b {max-width:100%}
+body.desk-desktop .sheet :is(.llm-card-option-title i.adult,.llm-skill-card-foot button.danger,
+  .llm-card-delete,.llm-session-delete,.lora-row .del:last-child) {
+  color:var(--danger);background:var(--danger-soft,#fff1f3);border-color:var(--line-soft)
+}
+body.desk-desktop .sheet :is(.llm-skill-card-foot button.danger,
+  .llm-card-delete,.llm-session-delete,.lora-row .del:last-child):hover {background:var(--dialog-danger-hover,#ffdde5)}
+body.desk-desktop .llm-card-sheet .llm-card-delete {font-size:12px}
+@media (min-width:830px) {
+  body.desk-desktop .llm-card-body {
+    display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:12px 18px;
+    grid-template-rows:auto auto minmax(140px,1fr) auto
+  }
+  body.desk-desktop .llm-card-body :is(.llm-card-import-row,.api-help) {grid-column:1/-1;margin:0}
+  body.desk-desktop .llm-card-body .llm-card-section-title {grid-row:2;padding:0;margin:0}
+  body.desk-desktop .llm-card-body :is(.llm-card-list,.llm-sessions-list) {
+    grid-row:3;overflow:auto;min-height:0;min-width:0;overscroll-behavior:contain
+  }
+  body.desk-desktop .llm-card-body :is(.llm-card-list,.llm-sessions-list)>* {flex:none}
+}
+
+/* Prompt and skill editors. */
+body.desk-desktop .sheet :is(.llm-inject-textarea,.llm-skill-textarea) {
+  min-height:136px;height:clamp(150px,27vh,350px);max-height:60vh;
+  font-size:14px!important;line-height:1.75!important;color:var(--txt)!important;
+  background:var(--dialog-field,#f8f9fc)!important;border-color:var(--line)!important;
+}
+body.desk-desktop .sheet .llm-inject-textarea {height:clamp(175px,40vh,490px)}
+body.desk-desktop .sheet :is(.llm-inject-textarea,.llm-skill-textarea):focus {
+  background:var(--dialog-field,white)!important;border-color:var(--accent)!important;box-shadow:0 0 0 3px var(--accent-soft)!important
+}
+body.desk-desktop .sheet .llm-skill-field-label .near {color:var(--amber)}
+body.desk-desktop .sheet .llm-skill-field-label .over {color:var(--danger)}
+body.desk-desktop .sheet .llm-skill-error {font-size:13px;color:var(--danger);background:var(--danger-soft,#fff1f3)}
+@media (min-width:740px) {
+  body.desk-desktop .llm-skill-editor-body {
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);column-gap:16px
+  }
+  body.desk-desktop .llm-skill-editor-body :is(.llm-skill-error,.llm-skill-field:last-of-type,.llm-switch-row) {
+    grid-column:1/-1
+  }
+}
+
+/* Skill manager and its nested document reader. */
+body.desk-desktop .llm-skill-sheet {--dialog-width:920px}
+body.desk-desktop .llm-skill-sheet .llm-skill-action {
+  padding:13px 16px;border-radius:12px;background:var(--card);color:var(--violet);border-color:var(--line);box-shadow:none
+}
+body.desk-desktop .llm-skill-sheet .llm-skill-action.primary {background:var(--tint);border-color:var(--dialog-active-line,#e4dffd)}
+body.desk-desktop .llm-skill-sheet .llm-skill-action:hover {border-color:var(--dialog-active-line,#a095e6)}
+body.desk-desktop .llm-skill-sheet .llm-skill-summary-row b {color:var(--violet);font-size:13px}
+body.desk-desktop .llm-skill-sheet .llm-skill-meter {background:var(--dialog-hover,#e4e7ef)}
+body.desk-desktop .llm-skill-sheet .llm-skill-meter:not(.hot)>i {background:var(--accent);box-shadow:none}
+body.desk-desktop .llm-skill-sheet .llm-skill-list {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(350px,100%),1fr));gap:12px;
+}
+body.desk-desktop .llm-skill-list>:not(.llm-skill-card) {grid-column:1/-1}
+body.desk-desktop .llm-skill-list .llm-skill-list-head {flex-wrap:wrap;padding:0}
+body.desk-desktop .llm-skill-list .llm-builtin-master {margin:0}
+body.desk-desktop .llm-skill-list .llm-builtin-master .llm-skill-desc {display:block}
+body.desk-desktop .llm-skill-sheet .llm-skill-card {display:flex;flex-direction:column}
+body.desk-desktop .llm-skill-card .llm-skill-card-top,
+body.desk-desktop .llm-builtin-card>.llm-skill-open {padding:14px}
+body.desk-desktop .llm-skill-card .llm-skill-open:focus-visible {outline-offset:-2px}
+body.desk-desktop .llm-skill-card .llm-skill-title i {
+  font-size:11px;line-height:1.55;color:var(--txt2);border:none;background:var(--dialog-field,#edeff6);overflow-wrap:anywhere;max-width:100%
+}
+body.desk-desktop .llm-skill-card.on .llm-skill-title i {color:#126349;background:#daf6eb}
+body.desk-desktop[data-theme="dark"] .llm-skill-card.on .llm-skill-title i {color:var(--green);background:var(--bg2)}
+body.desk-desktop .llm-skill-sheet .llm-skill-card .llm-skill-glyph {
+  background:var(--tint);color:var(--violet);border:0;box-shadow:none;font-weight:700
+}
+body.desk-desktop .llm-skill-sheet .llm-skill-card-foot {
+  margin-top:auto;border-color:var(--line-soft);padding:8px 14px
+}
+body.desk-desktop .llm-skill-sheet .llm-skill-meta span {
+  font-size:12px;white-space:normal;color:var(--hint)
+}
+body.desk-desktop .llm-skill-sheet :is(.llm-skill-empty,.llm-skill-note) svg {color:var(--accent)}
+/* Both of these must sit above the manager (9051), below the picker (9500). */
+body.desk-desktop #llmBuiltinSkillMask {z-index:9100}
+body.desk-desktop #llmBuiltinSkillSheet {z-index:9102;--dialog-width:890px;height:min(86vh,850px)}
+body.desk-desktop .llm-builtin-skill-tabs {
+  flex-wrap:wrap;max-height:22vh;padding:12px var(--space);border-color:var(--line-soft)
+}
+body.desk-desktop .sheet .llm-builtin-skill-tabs button {
+  color:var(--txt2);background:var(--soft);max-width:100%;overflow-wrap:anywhere
+}
+body.desk-desktop .sheet .llm-builtin-skill-tabs button.active {background:var(--accent);color:var(--ink)}
+body.desk-desktop .llm-builtin-skill-body {
+  font-size:14px;line-height:1.8;color:var(--txt);background:var(--dialog-field,#fafbfe);user-select:text
+}
+
+/* World books: keep search and file actions visible even in a large library. */
+body.desk-desktop #llmWorldbookSheet {--dialog-width:840px}
+#llmWorldbookSheet .sheet-head>div {min-width:0}
+#llmWorldbookSheet #llmWorldbookTitle {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#llmWorldbookBody {display:flex;flex-direction:column;gap:12px;color:var(--txt2)}
+#llmWorldbookBody>* {flex-shrink:0}
+#llmWorldbookBody p {margin:0;text-align:center;padding:28px 16px;grid-column:1/-1}
+#llmWorldbookBody .llm-switch-row {margin:0;overflow-wrap:anywhere;padding:14px 16px}
+#llmWorldbookBody .wb-card {
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;
+  background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px
+}
+#llmWorldbookBody .wb-card:has(input:checked) {background:var(--accent-soft);border-color:var(--accent)}
+#llmWorldbookBody .wb-card .llm-switch-row {flex:1 1 200px;min-width:0;padding:0 12px 0 0;border:0;background:none}
+#llmWorldbookBody .wb-action {
+  padding:7px 14px;min-height:34px;font:inherit;font-size:13px;
+  background:var(--soft);color:var(--txt2);border-radius:9px;border:1px solid var(--line-soft)
+}
+#llmWorldbookBody .wb-action:hover {color:var(--accent);border-color:var(--accent)}
+#llmWorldbookBody .wb-action.wb-danger {color:var(--danger)}
+#llmWorldbookBody .wb-action.wb-danger:hover {border-color:var(--danger)}
+#llmWorldbookBody .wb-field {display:flex;flex-direction:column;gap:6px;color:var(--txt2);font-size:13px}
+#llmWorldbookBody .wb-field :is(input,textarea) {
+  display:block;width:100%;background:var(--field);color:var(--txt);
+  border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+  font:inherit;font-size:14px;line-height:1.6;user-select:text;resize:vertical
+}
+#llmWorldbookBody .wb-field :is(input,textarea):focus {outline:2px solid var(--accent);outline-offset:-1px}
+#llmWorldbookBody .wb-field:has(+.wb-list) {position:sticky;top:-18px;padding-block:14px;margin-top:-14px;background:var(--card)}
+#llmWorldbookBody .wb-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:10px}
+#llmWorldbookBody .wb-edit {
+  flex:1;min-width:0;text-align:left;overflow-wrap:anywhere;padding:0;
+  background:none;border:0;color:var(--txt);font:inherit;font-weight:600
+}
+#llmWorldbookBody .wb-edit:hover {color:var(--accent)}
+#llmWorldbookBody .wb-edit small {display:block;margin-top:5px;color:var(--txt2);font-size:12.5px;line-height:1.55;font-weight:400}
+
+/* LoRA chooser */
+body.desk-desktop #loraSheet .card-title {font-size:15px;color:var(--txt)}
+body.desk-desktop #loraSheet .card-title span {font-size:12px;color:var(--hint)}
+body.desk-desktop #loraSheet .lora-row {min-height:44px}
+body.desk-desktop #loraSheet .lora-row input {flex-basis:clamp(86px,18vw,200px)}
+body.desk-desktop #loraSheet .lora-row .val {font-size:13px;color:var(--hint)}
+body.desk-desktop #loraSheet .lora-row .del {font-size:17px;padding:0}
+body.desk-desktop #loraSheet .lora-all-item {font-size:14px;background:var(--soft);border:1px solid transparent}
+body.desk-desktop #loraSheet .lora-all-item:is(.on,:hover) {background:var(--tint);border-color:var(--dialog-active-line,#bdb4ef)}
+body.desk-desktop #loraSheet .lora-all-item .tag {color:var(--violet);font-size:12px;background:var(--card)}
+
+@media (max-height:660px), (max-width:700px) {
+  body.desk-desktop :is(.sheet,.picker-sheet,.ui-dialog-card) {--space:16px}
+  body.desk-desktop :is(.sheet-head,.picker-head,.sheet-foot,.sheet-body) {padding-block:12px}
+  body.desk-desktop .llm-skill-editor-body .llm-switch-row {margin:0}
+}
+body.desk-desktop:not(.page-motion-enabled) :is(.sheet,.sheet-mask,.picker-sheet,.picker-mask,.ui-dialog-mask,.ui-dialog-card) {
+  transition:none
+}
+@media (prefers-reduced-motion:reduce) {
+  body.desk-desktop :is(.sheet,.sheet-mask,.picker-sheet,.picker-mask,.ui-dialog-mask,.ui-dialog-card),
+  body.desk-desktop :is(.sheet,.ui-dialog-card,.picker-sheet) * {transition:none!important}
+}

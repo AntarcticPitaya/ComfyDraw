@@ -1,0 +1,12 @@
+nai-style-craft — ComfyDraw v6.9 local adaptation
+
+Upstream: https://github.com/jianghubujian/nai-style-craft
+Author: jianghubujian
+License: MIT (original LICENSE included with this skill)
+Pinned commit: 88f553c90c9246b69d0a761f7f5062a8ffcd7832
+
+Modified for ComfyDraw: a compact mobile-first SKILL.md entry; explicit limits on
+unavailable artist lookup/validation tools; no automatic paid image trials; original
+files are retained for in-app reading and are not all injected into each request.
+The MIT notice and permission text remain in LICENSE. Nothing here implies endorsement
+by the original author. This adaptation does not replace the licenses of the other 11 skills.
