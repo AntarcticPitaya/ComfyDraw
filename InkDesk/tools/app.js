@@ -305,7 +305,7 @@ function updateBrandContext() {
   } else if (page === 'artists') {
     sub.textContent = '单独试画 · 独立历史';
   } else if (isApiMode()) {
-    sub.textContent = '在线 API · ' + apiProviderLabel();
+    sub.textContent = '在线 API · 图片生成';
   } else {
     sub.textContent = '电脑 ComfyUI · 局域网';
   }
@@ -404,7 +404,7 @@ function updateDockSummary() {
     return;
   }
   if (isApiMode()) {
-    if (!API_STATE.key) { el.textContent = '先到设置填写在线 API Key'; return; }
+    if (!API_STATE.key) { el.textContent = '先到设置填写接口地址和 Key'; return; }
     const id = selectedApiModel();
     const shortNames = {
       'nai-diffusion-5-full': 'NAI V5 Full',

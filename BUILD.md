@@ -1,4 +1,4 @@
-# 从源码构建绘图台 8.0.7
+# 从源码构建绘图台 8.0.8
 
 在 Windows 64 位系统上，解压完整源码，在源码根目录打开 PowerShell。两端可以独立构建。安装包输出到 `dist`，不需要把个人配置、模型、API 密钥或签名文件复制进源码目录。
 
@@ -12,7 +12,7 @@ $env:ANDROID_SDK_ROOT = 'C:\Tools\Android\Sdk'
 py -3.12 .\build_apk.py
 ```
 
-脚本从 `apk/AndroidManifest.xml` 读取版本和最低系统要求，编译 `apk/res`、`apk/src`，复制 `project/www` 的应用资源，构建并验证 `dist/ComfyDraw-8.0.7-dev.apk`。可用参数 `--output-dir` 自定义输出目录。需要使用另一套兼容的 Build Tools 时可设置 `STUDIO_BUILD_TOOLS`。
+脚本从 `apk/AndroidManifest.xml` 读取版本和最低系统要求，编译 `apk/res`、`apk/src`，复制 `project/www` 的应用资源，构建并验证 `dist/ComfyDraw-8.0.8-dev.apk`。可用参数 `--output-dir` 自定义输出目录。需要使用另一套兼容的 Build Tools 时可设置 `STUDIO_BUILD_TOOLS`。
 
 首次构建会在当前账户的 `~/.android/HuiHuaStudio/` 生成本机开发签名文件。下次会复用它们，便于更新自己编译的开发版。不要发布这个目录。开发版与其他签名的同包名 APK 不能直接互相覆盖，建议在单独的测试设备或模拟器上验证。
 
@@ -25,7 +25,7 @@ py -3.12 .\build_apk.py
 | `STUDIO_STORE_PASS` | 签名库密码 |
 | `STUDIO_KEY_PASS` | 条目密码；若与签名库密码相同，可省略 |
 
-提供自有签名时输出为 `dist/ComfyDraw-8.0.7-signed.apk`。覆盖更新需要与已安装版本匹配的签名。
+提供自有签名时输出为 `dist/ComfyDraw-8.0.8-signed.apk`。覆盖更新需要与已安装版本匹配的签名。
 
 ## Windows 单文件 EXE
 

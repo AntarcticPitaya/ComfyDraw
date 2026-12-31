@@ -7,7 +7,6 @@
    - 不打印、不打包 API Key
    ============================================================ */
 
-const API_DEFAULT_BASE = '';
 const API_DEFAULT_MODEL = 'nai-diffusion-5-full';
 const API_TIMEOUT_MS = 210000;
 const API_DEFAULT_NEGATIVE = 'lowres, bad anatomy, bad hands, extra fingers, extra limbs, text, watermark, signature, blurry, jpeg artifacts, worst quality, low quality';
@@ -44,7 +43,7 @@ function apiStorageGet(key, fallback) {
 }
 
 const API_STATE = {
-  baseUrl: apiStorageGet('comfydraw_api_base', API_DEFAULT_BASE),
+  baseUrl: savedServiceBase('comfydraw_api_base', normalizeApiBase),
   model: apiStorageGet('comfydraw_api_model', API_DEFAULT_MODEL),
   key: '',
   hasStoredKey: false,
@@ -68,18 +67,32 @@ function isApiMode() {
   return S.backend === 'api';
 }
 
-function apiProviderLabel() {
-  try {
-    const host = new URL(API_STATE.baseUrl).hostname.toLowerCase();
-    return host || '在线 API';
-  } catch (e) { return '在线 API'; }
+// Only use an explicit, validated address. Never fall back to a relative request.
+function savedServiceBase(name, normalize) {
+  const raw = apiStorageGet(name, '');
+  if (!raw) return '';
+  try { return normalize(raw); } catch (_) { return ''; }
 }
 
-function maskApiKey(key) {
-  const value = String(key || '');
-  if (!value) return '';
-  if (value.length <= 8) return value.slice(0, 2) + '…' + value.slice(-2);
-  return value.slice(0, 6) + '…' + value.slice(-4);
+// Keep each credential bound to the address it was saved for, even across
+// restarts, independent storage failures and changes from another window.
+function readServiceKey(base, load) {
+  if (!base) return {};
+  const stored = load();
+  if (!stored.key) return {};
+  // Older versions used plain key strings inside the vault/session.
+  if (!stored.key.startsWith('{')) return {};
+  try {
+    const value = JSON.parse(stored.key);
+    if (value.base === base && typeof value.key === 'string') {
+      return { key: value.key, persistent: stored.persistent };
+    }
+  } catch (_) { }
+  return {};
+}
+
+function apiProviderLabel() {
+  return '在线 API';
 }
 
 function makeApiError(message, kind, extra) {
@@ -113,7 +126,7 @@ function updateApiHeader() {
   const el = $('conn');
   if (!el) return;
   if (!API_STATE.key) {
-    el.textContent = '在线 API · 待填 Key';
+    el.textContent = API_STATE.baseUrl ? '在线 API · 待填 Key' : '在线 API · 待配置';
     el.className = 'conn off';
   } else if (API_STATE.health === 'checking') {
     el.textContent = '在线 API · 检查中…';
@@ -189,7 +202,7 @@ function setBackend(mode) {
       refreshApiCatalog({ announce: false });
     } else {
       setApiHealth('missing', '请填写 API Key');
-      setApiSettingsMessage('尚未填写 API Key。粘贴 Key 后点「保存并连接」。', '');
+      setApiSettingsMessage('请填写接口地址和 API Key，再点「保存并连接」。', '');
     }
     return;
   }
@@ -218,7 +231,7 @@ function initApiBackend() {
   const baseBox = $('apiBaseBox');
   if (baseBox) baseBox.value = API_STATE.baseUrl;
 
-  const loaded = loadApiSecret();
+  const loaded = readServiceKey(API_STATE.baseUrl, loadApiSecret);
   API_STATE.key = loaded.key || '';
   API_STATE.hasStoredKey = !!loaded.persistent;
   API_STATE.vaultAvailable = !!(window.AndroidBridge &&
@@ -254,7 +267,7 @@ function loadApiSecret() {
   } catch (e) { }
   try {
     const value = sessionStorage.getItem('comfydraw_api_key_session') || '';
-    return { key: value, persistent: !!value };
+    return { key: value, persistent: false };
   } catch (e2) { return { key: '', persistent: false }; }
 }
 
@@ -291,7 +304,7 @@ function updateApiSettingsIndicators() {
   if (keyBox) {
     keyBox.value = '';
     keyBox.placeholder = hasKey
-      ? ('已保存 · ' + maskApiKey(API_STATE.key) + '（留空不改）')
+      ? '已保存（地址不变时可留空）'
       : '粘贴 API Key（sk-...）';
   }
   if (state) {
@@ -440,6 +453,7 @@ function updateApiModelHint() {
    ============================================================ */
 
 function apiAuthHeaders(extra) {
+  if (!API_STATE.baseUrl || !API_STATE.key) throw makeApiError('请先配置在线 API 地址和 Key', 'auth');
   return Object.assign({
     'Authorization': 'Bearer ' + API_STATE.key,
     'Accept': 'application/json',
@@ -725,7 +739,7 @@ async function refreshApiCatalog(options) {
   options = options || {};
   if (!API_STATE.key) {
     setApiHealth('missing', '请填写 API Key');
-    setApiSettingsMessage('尚未填写 API Key。粘贴 Key 后点「保存并连接」。', '');
+    setApiSettingsMessage('请填写接口地址和 API Key，再点「保存并连接」。', '');
     return false;
   }
   const seq = ++API_STATE.catalogSeq;
@@ -804,15 +818,19 @@ async function saveApiSettings() {
   catch (e) { toast(e.message, 3000); setApiSettingsMessage('❌ ' + e.message, 'error'); return; }
 
   const inputKey = $('apiKeyBox') ? $('apiKeyBox').value.replace(/\s+/g, '') : '';
-  const nextKey = inputKey || API_STATE.key;
-  if (!nextKey) {
+  if (!inputKey && API_STATE.key && base !== API_STATE.baseUrl) {
+    setApiSettingsMessage('接口地址已变更，请重新输入对应的 API Key。', 'warn');
+    $('apiKeyBox')?.focus();
+    return;
+  }
+  if (!inputKey && !API_STATE.key) {
     toast('请粘贴 API Key');
     $('apiKeyBox') && $('apiKeyBox').focus();
     return;
   }
 
-  if (inputKey && inputKey !== API_STATE.key) {
-    const saved = saveApiSecret(inputKey);
+  if (inputKey) {
+    const saved = saveApiSecret(JSON.stringify({ base, key: inputKey }));
     if (!saved.ok) {
       toast('API Key 保存失败，请重试', 3000);
       setApiSettingsMessage('❌ 系统安全存储暂时不可用，Key 没有保存', 'error');
@@ -1155,7 +1173,7 @@ async function generateOnline() {
     return;
   }
   if (!API_STATE.key) {
-    toast('请先在设置里填写在线 API Key', 2600);
+    toast('请先在设置里填写在线 API 地址和 Key', 2600);
     showPage('settings');
     return;
   }

@@ -1,12 +1,12 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(8,0,7,0), prodvers=(8,0,7,0), mask=0x3f,
+  ffi=FixedFileInfo(filevers=(8,0,8,0), prodvers=(8,0,8,0), mask=0x3f,
     flags=0, OS=0x40004, fileType=1, subtype=0, date=(0,0)),
   kids=[StringFileInfo([StringTable('080404B0', [
     StringStruct('FileDescription', '绘图台 Studio'),
     StringStruct('LegalCopyright', 'Copyright (c) 2026 AntarcticPitaya'),
     StringStruct('ProductName', '绘图台 Studio'),
-    StringStruct('FileVersion', '8.0.7'),
-    StringStruct('ProductVersion', '8.0.7'),
+    StringStruct('FileVersion', '8.0.8'),
+    StringStruct('ProductVersion', '8.0.8'),
     StringStruct('InternalName', 'HuiHuaStudio'),
     StringStruct('OriginalFilename', 'HuiHuaStudio.exe')
   ])]), VarFileInfo([VarStruct('Translation', [2052, 1200])])])

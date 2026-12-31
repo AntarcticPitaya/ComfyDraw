@@ -27,7 +27,7 @@ import psutil
 
 LOOPBACK = '127.0.0.1'
 PORT = 17965
-VERSION = '8.0.7'
+VERSION = '8.0.8'
 TITLE = '绘图台 Studio ' + VERSION
 USER = ctypes.WinDLL('user32', use_last_error=True)
 USER.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))

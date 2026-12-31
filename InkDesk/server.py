@@ -13,7 +13,7 @@ HOME=Path(os.getenv('APPDATA',str(Path.home()/'AppData/Roaming')))/'HuiHuaStudio
 ROOT=Path(__file__).resolve().parent
 PAIR_RATE={}
 
-VERSION='8.0.7'
+VERSION='8.0.8'
 WINDOW_TITLE='绘图台 Studio '+VERSION
 DESKTOP_THEME_COLORS={
     'mint':('#2B9B82', '#FFFFFF'), 'violet':('#7657D9', '#FFFFFF'),

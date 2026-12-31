@@ -229,7 +229,7 @@ function llmInitialActiveMode(cards) {
 }
 
 const LLM_STATE = {
-  baseUrl: llmStorageGet('comfydraw_llm_base_v1', LLM_DEFAULT_BASE) || LLM_DEFAULT_BASE,
+  baseUrl: savedServiceBase('comfydraw_llm_base_v1', llmNormalizeBase) || LLM_DEFAULT_BASE,
   model: llmLoadModel(),
   visionModel: llmStorageGet(LLM_VISION_KEY, '') || '',
   pendingImages: [],
@@ -283,18 +283,6 @@ LLM_STATE.activeMode = llmInitialActiveMode(llmAllCards());
 
 function llmIsChatPage() {
   return document.body && document.body.dataset.page === 'chat';
-}
-
-function llmProviderLabel() {
-  try { return new URL(LLM_STATE.baseUrl).hostname || '语言模型'; }
-  catch (e) { return '语言模型'; }
-}
-
-function llmMaskKey(key) {
-  const value = String(key || '');
-  if (!value) return '';
-  if (value.length <= 8) return value.slice(0, 2) + '…' + value.slice(-2);
-  return value.slice(0, 6) + '…' + value.slice(-4);
 }
 
 /* ============================================================
@@ -1165,7 +1153,7 @@ function llmLoadSecret() {
   } catch (e) { }
   try {
     const value = sessionStorage.getItem('comfydraw_llm_key_session') || '';
-    return { key: value, persistent: !!value };
+    return { key: value, persistent: false };
   } catch (e2) { return { key: '', persistent: false }; }
 }
 
@@ -1241,7 +1229,7 @@ function llmUpdateSettingsIndicators() {
   if ($('llmModelBox') && document.activeElement !== $('llmModelBox')) $('llmModelBox').value = LLM_STATE.model;
   if (keyBox) {
     keyBox.value = '';
-    keyBox.placeholder = has ? ('已保存 · ' + llmMaskKey(LLM_STATE.key) + '（留空不改）') : '粘贴语言模型 API Key';
+    keyBox.placeholder = has ? '已保存（地址不变时可留空）' : '粘贴语言模型 API Key';
   }
   if (state) {
     if (!has) {
@@ -1703,7 +1691,7 @@ function llmHandlePageChange(name, prev) {
 }
 
 function llmInit() {
-  const loaded = llmLoadSecret();
+  const loaded = readServiceKey(savedServiceBase('comfydraw_llm_base_v1', llmNormalizeBase), llmLoadSecret);
   LLM_STATE.key = loaded.key || '';
   LLM_STATE.hasStoredKey = !!loaded.persistent;
   LLM_STATE.vaultAvailable = !!(window.AndroidBridge &&
@@ -2177,7 +2165,7 @@ async function llmRefreshAccount(options) {
     llmSetHealth('ok', '');
     llmRefreshQuota({ silent: true });
     llmSetBusyButton(false);
-    llmSetSettingsMessage('✅ 已连接 ' + llmProviderLabel() + ' · 读取到 ' + ids.length + ' 个模型' +
+    llmSetSettingsMessage('✅ 已连接语言模型 · 读取到 ' + ids.length + ' 个模型' +
       (ids.length ? '；点下方模型名可快速选择' : ''), ids.length ? 'success' : 'warn');
     if (options.announce) toast(ids.length ? '✅ 语言模型连接成功' : '已连接，但模型列表为空', 2400);
     return true;
@@ -2215,8 +2203,12 @@ async function llmSaveSettings() {
     return;
   }
   const typedKey = $('llmKeyBox') ? $('llmKeyBox').value.replace(/\s+/g, '') : '';
-  const nextKey = typedKey || LLM_STATE.key;
-  if (!nextKey) {
+  if (!typedKey && LLM_STATE.key && base !== LLM_STATE.baseUrl) {
+    llmSetSettingsMessage('接口地址已变更，请重新输入对应的语言模型 API Key。', 'warn');
+    $('llmKeyBox')?.focus();
+    return;
+  }
+  if (!typedKey && !LLM_STATE.key) {
     toast('请粘贴语言模型 API Key');
     if ($('llmKeyBox')) $('llmKeyBox').focus();
     return;
@@ -2227,8 +2219,8 @@ async function llmSaveSettings() {
     if ($('llmModelBox')) $('llmModelBox').focus();
     return;
   }
-  if (typedKey && typedKey !== LLM_STATE.key) {
-    const saved = llmSaveSecret(typedKey);
+  if (typedKey) {
+    const saved = llmSaveSecret(JSON.stringify({ base, key: typedKey }));
     if (!saved.ok) {
       toast('语言模型 Key 保存失败，请重试');
       llmSetSettingsMessage('❌ 系统安全存储暂时不可用，Key 没有保存', 'error');

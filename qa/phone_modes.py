@@ -24,6 +24,7 @@ FINGER = "0123456789ABCDEF"
 FLOWS = ["landscape.json", "水彩 · 山间小屋＆溪流（测试长名称）.json"]
 MODELS = ["default.safetensors", "watercolor_v2.safetensors"]
 KEY = "test-api-fixture"
+CHAT_KEY = "test-chat-fixture"
 PAIR = "test-studio-fixture"
 PNG = io.BytesIO()
 Image.new("RGB", (480, 360), (84, 126, 166)).save(PNG, format="PNG")
@@ -65,6 +66,9 @@ class MockStudio:
         url = urlsplit(req.url)
         path = url.path
         if url.hostname == "phone.test":
+            if req.resource_type in ("fetch", "xhr") and req.headers.get("authorization"):
+                self.errors.append("credentials sent to the app origin: " + path)
+                return route.abort()
             filename = path[1:] or "index.html"
             if "/" not in filename and (WWW / filename).is_file():
                 return route.fulfill(path=WWW / filename)
@@ -81,8 +85,13 @@ class MockStudio:
         def reply(data):
             return route.fulfill(json=data, headers=headers)
 
-        if url.hostname == "api.test":
+        if url.hostname == "chat.test" and auth == "Bearer " + CHAT_KEY:
             if path == "/v1/models":
+                return reply({"data": [{"id": "test-chat-model"}]})
+            if path == "/user/balance":
+                return reply(dict(balance_infos=[dict(total_balance="5", currency="CNY")]))
+        if url.hostname == "api.test":
+            if path == "/v1/models" and auth == "Bearer " + KEY:
                 return reply({"data": [{"id": "nai-diffusion-5-full"}]})
             if path == "/v1/images/generations" and auth == "Bearer " + KEY:
                 self.online.append(body)
@@ -142,7 +151,7 @@ class MockStudio:
         return route.abort()
 
 
-def new_phone(browser, width=390):
+def new_phone(browser, width=390, *, configured=True):
     mock = MockStudio()
     page = browser.new_page(viewport=dict(width=width, height=800), has_touch=True,
                             is_mobile=True, service_workers="block")
@@ -150,7 +159,11 @@ def new_phone(browser, width=390):
     page.on("pageerror", lambda e: mock.errors.append(str(e)))
     page.route("**/*", mock.route)
     page.add_init_script("""
-      localStorage.setItem("comfydraw_api_base", "https://api.test/v1");
+      if (!sessionStorage.qaSeeded) {
+        sessionStorage.qaSeeded = "1";
+        if (%s) localStorage.setItem("comfydraw_api_base", "https://api.test/v1");
+        sessionStorage.qaDrawingKey = %s ? JSON.stringify({base: 'https://api.test/v1', key: '%s'}) : '%s';
+      }
       // A leftover console setting from an older release must not affect pairing.
       localStorage.setItem("comfydraw_clean_studio_v800", "1");
       localStorage.setItem("comfy_console_host", "192.168.99.9:8768");
@@ -163,13 +176,69 @@ def new_phone(browser, width=390):
         saveStudioRemoteToken(text) {sessionStorage.setItem('paired',text); return true},
         clearStudioRemoteToken() {sessionStorage.removeItem('paired'); return true},
         loadConsoleToken() {window.readObsoleteToken=true; return 'obsolete-fixture'},
-        loadApiKey() {return '%s'},
-        saveApiKey() {return true},
+        loadApiKey() {return sessionStorage.qaDrawingKey || ''},
+        saveApiKey(key) {sessionStorage.qaDrawingKey=key; return true},
+        clearApiKey() {delete sessionStorage.qaDrawingKey; return true},
+        loadLlmApiKey() {return sessionStorage.qaChatKey || ''},
+        saveLlmApiKey(key) {sessionStorage.qaChatKey=key; return true},
+        clearLlmApiKey() {delete sessionStorage.qaChatKey; return true},
         saveImage(data, filename) {window.savedQA = {data,filename}}
       };
-    """ % (HOST, FINGER, KEY))
+    """ % (str(configured).lower(), str(configured).lower(), KEY, KEY if not configured else "orphan-test-fixture", HOST, FINGER))
     page.goto(PAGE)
     return page, mock
+
+
+def api_privacy_test(browser):
+    page, mock = new_phone(browser, configured=False)
+    try:
+        expect(page.locator("#apiBaseBox")).to_have_value("")
+        assert page.evaluate("API_STATE.baseUrl === '' && !localStorage.getItem('comfydraw_api_base')")
+        # Include relative requests: an empty base must never resolve to phone.test/models.
+        attempted = []
+        page.on("request", lambda r: attempted.append(r.url) if r.resource_type in ("fetch", "xhr") else None)
+        page.evaluate("() => Promise.allSettled([refreshApiAccount(), fetchApiModels(), refreshApiBalance()])")
+        assert not attempted and not mock.requests and not mock.errors, (attempted, mock.requests, mock.errors)
+
+        def save(draw, chat, draw_key="", chat_key=""):
+            page.evaluate("""async ([draw, chat, drawKey, chatKey]) => {
+              $('apiBaseBox').value = draw;
+              $('apiKeyBox').value = drawKey;
+              await saveApiSettings();
+              $('llmBaseBox').value = chat;
+              $('llmKeyBox').value = chatKey;
+              $('llmModelBox').value = 'test-chat-model';
+              await llmSaveSettings();
+            }""", [draw, chat, draw_key, chat_key])
+
+        draw, chat = "https://api.test/v1", "https://chat.test/v1"
+        connected = "API_STATE.health === 'ok' && LLM_STATE.health === 'ok' && !LLM_STATE.quotaChecking"
+        save(draw, chat, KEY, CHAT_KEY)
+        page.wait_for_function(connected)
+        mock.requests.clear()
+        page.reload()
+        page.wait_for_function(connected)
+        assert {("api.test", "/v1/models"), ("chat.test", "/v1/models")} <= set(mock.requests)
+        expect(page.locator("#apiBaseBox")).to_have_value(draw)
+        expect(page.locator("#llmBaseBox")).to_have_value(chat)
+
+        attempted.clear()
+        save("https://other-draw.test/v1", "https://other-chat.test/v1")
+        assert not attempted, attempted
+        assert page.evaluate("""[API_STATE.baseUrl, LLM_STATE.baseUrl,
+            localStorage.getItem('comfydraw_api_base'), localStorage.getItem('comfydraw_llm_base_v1')]""") == [
+                draw, chat, draw, chat]
+        # A different saved address must not inherit a credential on the next startup either.
+        page.evaluate("""() => {
+          localStorage.setItem('comfydraw_api_base', 'https://other-draw.test/v1');
+          localStorage.setItem('comfydraw_llm_base_v1', 'https://other-chat.test/v1');
+        }""")
+        page.reload()
+        assert page.evaluate("!API_STATE.key && !LLM_STATE.key")
+        assert not attempted and not mock.errors, (attempted, mock.errors)
+        print("PASS no implicit drawing endpoint, saved accounts restored, no key reuse across providers")
+    finally:
+        page.close()
 
 
 def shot(page, key):
@@ -484,6 +553,7 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge", headless=True)
         try:
+            api_privacy_test(browser)
             connection_test(browser)
             drawing_test(browser)
         finally:
