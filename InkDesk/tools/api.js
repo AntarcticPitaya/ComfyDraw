@@ -174,7 +174,7 @@ function setBackend(mode) {
   }
   if (next === S.backend) {
     applyBackendUi();
-    if (next === 'api' && API_STATE.key && !API_STATE.balance) refreshApiCatalog({ announce: false });
+    if (next === 'api' && API_STATE.key && API_STATE.baseUrl && !API_STATE.balance) refreshApiCatalog({ announce: false });
     return;
   }
 
@@ -185,11 +185,11 @@ function setBackend(mode) {
     try { localStorage.setItem('comfydraw_backend', 'api'); } catch (e) { }
     setStatus('');
     applyBackendUi();
-    if (API_STATE.key) {
+    if (API_STATE.key && API_STATE.baseUrl) {
       refreshApiCatalog({ announce: false });
     } else {
-      setApiHealth('missing', '请填写 API Key');
-      setApiSettingsMessage('尚未填写 API Key。粘贴 Key 后点「保存并连接」。', '');
+      setApiHealth('missing', API_STATE.baseUrl ? '请填写 API Key' : '请先填写 API Base URL');
+      setApiSettingsMessage(API_STATE.baseUrl ? '尚未填写 API Key。粘贴 Key 后点「保存并连接」。' : '尚未填写 API Base URL。填写服务地址后再验证 API Key。', '');
     }
     return;
   }
@@ -231,10 +231,10 @@ function initApiBackend() {
   apiSyncReferenceUi();
 
   if (isApiMode()) {
-    if (API_STATE.key) {
+    if (API_STATE.key && API_STATE.baseUrl) {
       refreshApiCatalog({ announce: false });
     } else {
-      setApiHealth('missing', '请填写 API Key');
+      setApiHealth('missing', API_STATE.baseUrl ? '请填写 API Key' : '请先填写 API Base URL');
     }
   }
   syncArtistLabAccountState();
@@ -723,6 +723,11 @@ function setApiBusy(busy) {
 
 async function refreshApiCatalog(options) {
   options = options || {};
+  if (!API_STATE.baseUrl) {
+    setApiHealth('missing', '请先填写 API Base URL');
+    setApiSettingsMessage('尚未填写 API Base URL。填写服务地址后再验证 API Key。', '');
+    return false;
+  }
   if (!API_STATE.key) {
     setApiHealth('missing', '请填写 API Key');
     setApiSettingsMessage('尚未填写 API Key。粘贴 Key 后点「保存并连接」。', '');
