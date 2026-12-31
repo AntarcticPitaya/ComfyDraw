@@ -1,0 +1,44 @@
+本公开版只包含第 1、2 项数据。下列第 3、4 项仅说明可选数据格式的来源和完整版本的处理方式，本版未附相应的实际索引。
+
+ComfyDraw — 画师试验台内置数据说明
+========================================
+
+本应用离线内置的艺术家名称和作品数来自以下开放数据。数据仅用于提示词检索和记录模型实测情况。
+
+1. NovelAI Tag Experiments（NAX）
+   来源：https://nax.moe  作者：u/Carlyone
+   许可证：Creative Commons Attribution 4.0 International (CC BY 4.0)
+   https://creativecommons.org/licenses/by/4.0/
+   数据：以下三个“Danbooru artist tags”画廊中的画师名称、收录状态和更新时间。
+   - https://nax.moe/gallery/danbooru-artist-tags-v5 （约束提示词）
+   - https://nax.moe/gallery/danbooru-artist-tags-2-v5 （宽松提示词）
+   - https://nax.moe/gallery/danbooru-artist-tags-male-2-v5 （男性向宽松提示词）
+   这是社区制作的非官方 V5 测试记录，不代表 NovelAI 或 Danbooru 的官方结论，也不保证每个画师的画风效果。应用没有复制画廊图片，也没有虚构单标签投票数或风格分类。
+
+2. danbooru-tags-kr
+   来源：https://huggingface.co/datasets/mengod-hf/danbooru-tags-kr
+   作者：mengod-hf
+   许可证：Creative Commons Attribution 4.0 International (CC BY 4.0)
+   使用部分：danbooru-artists-2026-12-25.csv 的画师标签名称、作品数（快照）。
+   原始 CSV：49,871 个唯一 artist 标签，作品数下限 51。
+   本应用仅内嵌去掉韩文说明后的名称、作品数和上述试验的收录标记；未修改来源原始文件。
+   Hugging Face 页面：https://huggingface.co/datasets/mengod-hf/danbooru-tags-kr
+
+3. Danbooru 作品评级汇总（NSFW 筛选）
+   来源：https://huggingface.co/datasets/PixelPerv/danbooru-tags-20260518-duckdb
+   数据快照日期：2026-05-18；数据库包含 11,357,620 条作品元数据记录。
+   应用只内嵌按 artist 标签汇总的 rated / questionable / explicit / sensitive 数量，不包含作品图片、原始作品标签或完整数据库。
+   本应用把 questionable 与 explicit（q/e）统计为 NSFW；sensitive（s）单独显示为敏感作品。
+   “NSFW 为主”的判定门槛为 q/e 至少 10 件，且占有评级作品的 50% 及以上。无匹配数据的画师标为“未知”，不推断为无 NSFW。
+   该公开快照的许可字段未明确；此处仅记录来源，并在应用中使用按画师汇总的评级数量。
+
+第 1、2 项按 CC BY 4.0 使用；第 3 项按来源公开的元数据快照计算汇总数，其许可字段未明确。本说明作为署名与来源记录随应用发布。
+Danbooru 的官方类别是统一的 artist；“V5 约束 / 宽松 / 男性向宽松”是来源画廊名，不能据此推断每位画师适合哪种风格或权重。
+
+
+4. Pixiv UID
+   来源：Danbooru 公开数据库快照（2026-12-01），artists.json.gz 与 artist_urls.json.gz。
+   数据页：https://huggingface.co/datasets/Enferlain/danbooru-database-2026
+   匹配规则：按 Danbooru 的规范画师标签名和 artist_id 关联；仅提取有效的 pixiv.net 用户主页 /users/{数字} 与旧版 member.php?id={数字}。不使用相似名字猜 UID；同一标签关联到多个 UID 的记录跳过。
+   结果：50,693 个目录标签中，40,374 个有唯一、明确的 Pixiv UID；2,594 个多 UID 歧义标签未填 UID，其余没有唯一的有效直接链接。目录只内嵌用于搜索的标签名与 UID，不附带完整数据库或主页地址。公开链接快照可能过时，UID 不代表本站验证过账号当前状态。
+   该快照页面未声明可再分发许可；此处记录来源与提取规则，不为该数据主张额外许可证。

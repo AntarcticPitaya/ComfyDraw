@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>绘图台 Studio</title>
+<script>
+  // Select the saved palette before the first paint, even on a cold start.
+  try { document.documentElement.dataset.theme = localStorage.getItem('comfydraw_theme') || 'mint'; }
+  catch { document.documentElement.dataset.theme = 'mint'; }
+</script>
+<link rel="icon" href="/mark.png">
+<link rel="stylesheet" href="/desk.css">
+<script defer src="/desk.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/mark.png" width="31" height="31" alt="">绘图台 <span>Studio</span></div>
+  <span class="divider"></span><h1 id="title">工作流</h1>
+  <button id="status" class="status push" data-panel="connection"><i class="dot"></i><span>正在检查连接</span></button>
+  <button class="soft" id="mobile" data-panel="mobile" data-icon="phone">连接手机</button>
+</header>
+<nav aria-label="主导航">
+  <button class="active" data-page="studio" data-icon="nodes">工作流</button>
+  <button data-page="draw" data-icon="paint">快捷绘图</button>
+  <button data-page="tags" data-icon="tags">提示词</button>
+  <button data-page="lab" data-icon="pen">画师试验</button>
+  <button data-page="chat" data-icon="chat">AI 对话</button>
+  <button data-page="gallery" data-icon="history">历史</button>
+  <div class="spacer"></div>
+  <button data-panel="connection" data-icon="server">本机</button>
+  <button data-page="settings" data-icon="settings">设置</button>
+</nav>
+<main>
+  <section id="studio">
+    <div class="workspace">
+      <div class="stage" id="stage">
+        <div class="stage-top">
+          <button id="nativeMode" class="soft native-switch" data-icon="layers" title="切换到 ComfyUI 原生界面">ComfyUI 原生界面</button>
+          <div id="meta" hidden></div>
+          <button class="ghost push" title="展开画布 (F)" id="expand" data-icon="expand" aria-label="展开画布"></button>
+        </div>
+        <div id="empty">
+          <svg class="landscape" viewBox="0 0 280 198" aria-hidden="true" fill="none">
+            <defs>
+              <clipPath id="frame"><rect x="42" y="34" width="196" height="132" rx="11"/></clipPath>
+              <linearGradient id="sky" x2=".33" y2="1"><stop stop-color="#ebe9ff"/><stop offset="1" stop-color="#fff8ec"/></linearGradient>
+              <linearGradient id="hills" x2="1" y2="0"><stop stop-color="#8174e6"/><stop offset="1" stop-color="#5e50bf"/></linearGradient>
+            </defs>
+            <rect x="42" y="34" width="196" height="132" rx="12" fill="#dddbf6" transform="rotate(-12 140 100)"/>
+            <rect x="42" y="34" width="196" height="132" rx="12" fill="#c1baf2" transform="rotate(7 140 100)"/>
+            <g clip-path="url(#frame)">
+              <path fill="url(#sky)" d="M42 34h196v132H42z"/>
+              <circle cx="171" cy="86" r="24" fill="#f7b566"/>
+              <path d="M42 122Q81 60 118 92T209 96L238 76V166H42" fill="#dad5fa"/>
+              <path d="M42 107Q86 94 140 123T238 124V166H42" fill="#a99fec"/>
+              <path d="M42 153C152 154 173 89 238 98V166H42" fill="url(#hills)"/>
+              <path d="M42 119C104 124 141 160 220 166H42" fill="#453998"/>
+              <path d="M93 72c4-1 8 0 11 3 2-5 6-6 9-7m8-10q5-1 7 2 2-4 6-5" stroke="#7163c5" stroke-width="2" stroke-linecap="round"/>
+            </g>
+            <rect x="42" y="34" width="196" height="132" rx="11" stroke="white" stroke-width="6"/>
+          </svg>
+          <h2 id="welcome">准备画布</h2>
+          <p id="hint">正在读取工作流…</p>
+          <button id="cta" class="soft accent" hidden></button>
+        </div>
+        <div id="viewer" hidden><img draggable="false" id="result" alt="生成结果"></div>
+        <div class="float-tools" id="zoom" hidden>
+          <button title="缩小" data-icon="minus" id="out"></button>
+          <button id="scale" title="原始大小">100%</button>
+          <button title="放大" data-icon="plus" id="in"></button>
+          <button title="适应画布" data-icon="fit" id="fit"></button>
+          <span class="divider"></span>
+          <a id="download" title="保存图片" download data-icon="download"></a>
+        </div>
+      </div>
+      <div id="strip">
+        <button class="ghost" data-page="gallery" data-icon="history" id="recent">最近生成</button>
+        <div id="thumbs"></div>
+        <button class="ghost push" data-page="gallery" id="all">全部</button>
+      </div>
+    </div>
+    <aside>
+      <div class="selector">
+        <div class="line"><h2>工作流</h2>
+          <button id="refresh" class="ghost push" data-icon="refresh" title="重新扫描工作流与参数"></button>
+          <button id="import" class="ghost" data-icon="upload" title="导入 JSON 或带 ComfyUI 元数据的 PNG">导入</button>
+          <input type="file" id="json" accept=".json,.png,application/json,image/png" hidden>
+        </div>
+        <button id="choose" class="field" data-icon="nodes" aria-haspopup="listbox" aria-expanded="false"><span id="current">选择工作流</span><span data-icon="down" class="push"></span></button>
+        <div id="flows" hidden>
+          <input type="search" id="query" placeholder="搜索工作流或目录…  Ctrl + K" autocomplete="off">
+          <div id="options" role="listbox" aria-label="工作流"></div>
+          <button class="ghost accent" id="browse" data-icon="upload">导入 JSON 或工作流 PNG</button>
+        </div>
+      </div>
+      <div id="editor">
+        <div id="notice" role="status"></div><div id="params"></div>
+      </div>
+      <div id="actions">
+        <div id="progress" hidden><div></div></div>
+        <div class="line" id="jobline"><span id="jobstate"></span><span id="hotkey">Ctrl + Enter</span></div>
+        <button class="primary" id="run" disabled>生成图片</button>
+      </div>
+    </aside>
+  </section>
+  <section id="comfyMode" hidden aria-label="ComfyUI 原生工作流界面">
+    <div class="native-head">
+      <div class="native-heading"><b>ComfyUI 原生界面</b><small id="nativeHint">可在 ComfyUI 中直接编辑完整工作流。</small></div>
+      <div class="native-actions">
+        <span id="nativeState" class="native-state" role="status">正在检查 ComfyUI…</span>
+        <button id="nativeReconnect" class="soft" hidden>连接新端口</button>
+        <a id="openComfy" class="soft" target="_blank" rel="noopener noreferrer" hidden>单独打开</a>
+        <button id="backStudio" class="primary">返回绘图台</button>
+      </div>
+    </div>
+    <div id="nativeOffline" class="native-offline" hidden>
+      <div class="offline-card">
+        <span class="offline-icon" data-icon="server"></span>
+        <h2 id="nativeOfflineTitle">ComfyUI 尚未连接</h2>
+        <p id="nativeOfflineMessage">连接或启动 ComfyUI 后，可以在这里使用原生工作流编辑界面。</p>
+        <div class="native-actions">
+          <button id="nativeStart" class="primary" hidden>启动 ComfyUI</button>
+          <button id="nativeSettings" class="soft">连接设置</button>
+        </div>
+      </div>
+    </div>
+    <iframe id="comfyFrame" title="ComfyUI 原生界面" hidden></iframe>
+  </section>
+  <div id="libraryTabs" aria-label="生成历史分类" role="group" hidden>
+    <button data-page="gallery" aria-pressed="true">本机工作流</button>
+    <button data-page="history" aria-pressed="false">快捷绘图</button>
+    <button id="trials">试画历史 <span aria-hidden="true">↗</span></button>
+  </div>
+  <section id="gallery" hidden>
+    <div class="line"><h3 id="galleryCount">工作流记录</h3><button class="soft push" data-page="studio" data-icon="paint">返回工作流</button></div>
+    <div id="galleryGrid"></div>
+    <button id="more" class="soft" hidden>查看更多</button>
+  </section>
+  <div id="tools" hidden>
+    <div id="toolsStatus" role="status" hidden>
+      <span id="toolsMessage"></span>
+      <button id="retryTools" type="button" class="soft" hidden>重新加载</button>
+    </div>
+  </div>
+</main>
+<dialog id="switchPort" aria-labelledby="switchPortTitle">
+  <div class="dialog-title"><h2 id="switchPortTitle">切换 ComfyUI 服务？</h2></div>
+  <form method="dialog" class="sheet">
+    <p>切换端口会重新打开原生界面，请先保存当前工作流。</p>
+    <div class="native-actions">
+      <button value="cancel" class="soft" autofocus>保留当前界面</button>
+      <button value="switch" class="primary">切换服务</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="panel" aria-labelledby="panelTitle">
+  <div class="dialog-title line"><h2 id="panelTitle"></h2><button class="push ghost" id="close" data-icon="close" title="关闭"></button></div>
+  <div class="sheet" id="connection" hidden>
+    <div class="row">
+      <div><b id="localState">本机服务</b><small id="gpu"></small></div>
+      <button id="service" class="soft accent"></button>
+    </div>
+    <small id="owner"></small>
+    <form id="config">
+      <div class="line"><h3>ComfyUI 安装位置</h3><button type="button" id="scan" class="ghost push" data-icon="search">扫描本机</button></div>
+      <div id="installs"></div>
+      <label>ComfyUI 根目录<input name="root" placeholder="包含 main.py 的文件夹"></label>
+      <label>Python 解释器<input name="python" placeholder="虚拟环境或便携版的 python.exe"></label>
+      <label>端口<input name="port" required type="number" min="1024" max="65535" step="1"></label>
+      <label>附加工作流目录<input name="extra" placeholder="可选，填写工作流 JSON 所在的文件夹"></label>
+      <small id="output"></small>
+      <button class="primary" type="submit">保存并重新连接</button>
+    </form>
+  </div>
+  <div id="mobileSheet" class="sheet" hidden>
+    <div class="row"><div><b>局域网连接</b><small>开启后，手机可以通过同一 Wi-Fi 或热点远程使用这台电脑。</small></div><input type="checkbox" id="lan" role="switch" aria-label="开放局域网连接"></div>
+    <div class="network-help" id="lanHint" role="status">正在读取局域网状态…</div>
+    <div id="pairing" hidden>
+      <div class="pair-card">
+        <h3>电脑地址</h3><div id="addresses"></div>
+        <small class="address-help">在手机「模型工作流」点「扫描电脑」。配对后，绘图和控制台共用此连接。扫描不到时，也可以把这里的地址手动填到手机连接页。</small>
+        <div class="line"><h3>配对码</h3><button id="pair" class="ghost push" data-icon="refresh">生成配对码</button></div>
+        <strong id="code"></strong><small id="expires"></small>
+        <h3>电脑指纹</h3><code id="fingerprint"></code>
+      </div>
+      <div class="network-paths">
+        <b>连接方式</b>
+        <small>电脑开热点：手机连接电脑热点后扫描。</small>
+        <small>手机开热点：电脑连接手机热点后扫描。</small>
+        <small>同一 Wi-Fi：两台设备连接同一个路由器后扫描。</small>
+        <small>扫描仍无结果时，请允许本程序通过 Windows 防火墙的专用网络，或使用上面的地址手动连接。</small>
+      </div>
+      <div class="row"><b id="paired"></b><button id="revoke" class="ghost danger">解除所有配对</button></div>
+      <div class="row"><div><b>允许远程启停 ComfyUI</b><small>允许卸载 ComfyUI 模型以释放显存；只能停止由本程序启动的服务。</small></div><input type="checkbox" role="switch" id="control" aria-label="允许远程启停 ComfyUI"></div>
+      <div class="row"><div><b>允许远程关机和重启</b><small>只授权给你信任的手机。</small></div><input type="checkbox" role="switch" id="power" aria-label="允许远程关机和重启"></div>
+    </div>
+  </div>
+</dialog>
+<div id="shutdown" role="alert" hidden>电脑已计划关机或重启<button class="soft" id="abort">取消计划</button></div>
+<div id="toast" role="status" hidden></div>
+<div id="dropzone" hidden>松开以导入工作流 · JSON 或 PNG</div>
+</body>
+</html>
+
