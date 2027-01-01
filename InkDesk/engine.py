@@ -1,9 +1,21 @@
 """Local ComfyUI client. An accepted job is tracked even when the phone locks."""
-import asyncio, base64, json, os, re, subprocess, time, uuid
+import asyncio, base64, hashlib, json, os, re, subprocess, time, uuid
+from threading import Lock
 from pathlib import Path
 import aiohttp
 import psutil
 import workflows
+
+ACTIVE_STATES=('queued','running','cancelling')
+
+def owner_id(token):
+    # Sidecars and the history index must not contain reusable phone credentials.
+    if token=='local' or token.startswith('device:'): return token
+    return 'device:'+hashlib.sha256(token.encode()).hexdigest()
+
+def visible_job(job,summary=False):
+    return {k:v for k,v in job.items() if not k.startswith('_') and k not in ('owner','port')
+            and (not summary or k!='values')}
 
 def write_json(path,obj):
     tmp=path.with_suffix('.new')
@@ -57,7 +69,8 @@ class Engine:
         self.home=home
         self.output=home/'output'
         self.imports=home/'workflows'
-        for p in (self.output,self.imports): p.mkdir(parents=True,exist_ok=True)
+        self.pending=home/'jobs'
+        for p in (self.output,self.imports,self.pending): p.mkdir(parents=True,exist_ok=True)
         self.cfg_file=home/'settings.json'
         self.cfg=dict(root='',python='',port=8188,extra='',lan=False,control=False,power=False)
         if self.cfg_file.exists(): self.cfg.update(read_json(self.cfg_file,{}))
@@ -67,8 +80,12 @@ class Engine:
                 self.cfg.update({k:installs[0].get(k,'') for k in ('root','python')})
                 self.cfg['port']=port_for(self.cfg['root'])
         self.jobs={}
+        self.history_lock=Lock()
+        self.history_index=None
         self.metadata={}
         self.metadata_time=0
+        self.metadata_stale=False
+        self.metadata_epoch=0
         self.lock=asyncio.Lock()
         # Do not interleave a Studio /prompt submission with a queue check and /free.
         self.queue_lock=asyncio.Lock()
@@ -81,6 +98,12 @@ class Engine:
         self.basic_file=home/'basic.json'
         write_json(self.basic_file,basic())
 
+    def invalidate_metadata(self):
+        self.metadata_epoch+=1
+        self.metadata={}
+        self.metadata_stale=False
+        self.flow_map={}
+
     def restore_managed(self):
         record=read_json(self.home/'managed.json',{})
         if not record: return
@@ -92,6 +115,7 @@ class Engine:
 
     async def start(self):
         self.http=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30),cookie_jar=aiohttp.DummyCookieJar())
+        self.restore_jobs()
         self.ws_task=asyncio.create_task(self.watch())
 
     async def close(self):
@@ -150,10 +174,12 @@ class Engine:
 
     def launch(self):
         if self.managed: raise ValueError('当前服务已启动')
+        if not self.cfg['root']: raise ValueError('请先在连接设置中选择包含 main.py 的 ComfyUI 目录')
         root=Path(self.cfg['root']).resolve()
         python=Path(self.cfg['python']).resolve()
-        if not (root/'main.py').is_file() or not python.is_file() or python.name.lower() not in ('python.exe','pythonw.exe'):
-            raise ValueError('请先在电脑端选择 ComfyUI 目录和 Python 解释器')
+        if not (root/'main.py').is_file(): raise ValueError('找不到 ComfyUI 的 main.py，请重新选择安装目录')
+        if not python.is_file() or python.name.lower() not in ('python.exe','pythonw.exe'):
+            raise ValueError('未找到可用的 Python 解释器，请在连接设置中选择 python.exe')
         cmd=[str(python),str(root/'main.py'),'--listen','127.0.0.1','--port',str(self.cfg['port'])]
         if 'python_embed' in str(python).lower():
             cmd.insert(1,'-s')
@@ -163,7 +189,7 @@ class Engine:
                               env={**os.environ,'PYTHONUTF8':'1','PYTHONUNBUFFERED':'1','PYINSTALLER_RESET_ENVIRONMENT':'1'},
                               creationflags=subprocess.CREATE_NO_WINDOW)
         self.proc=proc
-        self.metadata={}
+        self.invalidate_metadata()
         write_json(self.home/'managed.json',dict(pid=proc.pid,time=proc.create_time(),cmd=cmd,root=str(self.cfg['root']),port=self.cfg['port']))
 
     async def stop(self):
@@ -172,14 +198,19 @@ class Engine:
         proc.terminate()
         await asyncio.to_thread(proc.wait,8)
         self.proc=None
-        self.metadata={}
+        self.invalidate_metadata()
         (self.home/'managed.json').unlink(missing_ok=True)
 
-    async def info(self,require=False):
+    async def info(self,require=False,refresh=False):
         async with self.lock:
-            if self.metadata and time.monotonic()-self.metadata_time<100: return self.metadata
+            if not refresh and self.metadata and time.monotonic()-self.metadata_time<100: return self.metadata
+            epoch=self.metadata_epoch
             try:
-                self.metadata=await self.req('/object_info',35)
+                data=await self.req('/object_info',35)
+                if not isinstance(data,dict) or not data: raise ValueError('无法读取 ComfyUI 节点列表')
+                if epoch!=self.metadata_epoch: raise ValueError('服务已切换，请重新刷新工作流')
+                self.metadata=data
+                self.metadata_stale=False
                 self.metadata_time=time.monotonic()
                 try:
                     options=self.metadata['CheckpointLoaderSimple']['input']['required']['ckpt_name']
@@ -189,7 +220,8 @@ class Engine:
                 return self.metadata
             except ValueError:
                 if require: raise
-                return {}
+                self.metadata_stale=True
+                return self.metadata
 
     def flows(self):
         entries={'基础文生图':self.basic_file}
@@ -230,9 +262,18 @@ class Engine:
         out=await self.req('/upload/image',data=form,timeout=50)
         return out['name']
 
-    async def inspect(self,name):
-        info=await self.info()
-        return await asyncio.to_thread(workflows.inspect_workflow,self.path(name),info)
+    def metadata_status(self):
+        fields={'metadataStale':self.metadata_stale}
+        if self.metadata_stale:
+            fields['metadataWarning']=('无法刷新节点，使用上次成功获取的模型列表' if self.metadata
+                                       else '暂时无法连接 ComfyUI，使用离线节点信息')
+        return fields
+
+    async def inspect(self,name,refresh=False):
+        info=await self.info(refresh=refresh)
+        fields=self.metadata_status()
+        result=await asyncio.to_thread(workflows.inspect_workflow,self.path(name),info)
+        return {**result,**fields}
 
 
     async def submit(self,name,values,owner):
@@ -259,11 +300,59 @@ class Engine:
             result=await self.req('/prompt',timeout=50,json={'prompt':graph,'client_id':self.client_id})
         pid=result.get('prompt_id','')
         if not re.fullmatch(r'[a-zA-Z0-9_-]+',pid): raise ValueError('未能获取任务编号')
-        job=self.jobs[pid]=dict(state='queued',id=pid,name=name,values=values,images=[],time=int(time.time()*1000),owner=owner)
+        job=self.jobs[pid]=dict(state='queued',id=pid,name=name,values=values,images=[],
+                                time=int(time.time()*1000),owner=owner_id(owner),port=self.cfg['port'])
+        self.save_pending(job)
+        self.track(job)
+        return pid
+
+    def save_pending(self,job):
+        # /prompt has already accepted the job. A disk error must not cause the
+        # client to retry a paid/expensive generation request.
+        try:
+            write_json(self.pending/(job['id']+'.json'),{k:v for k,v in job.items() if not k.startswith('_')})
+        except OSError:
+            job['persistenceWarning']='无法保存任务进度，请检查磁盘空间，完成前请勿退出'
+
+    def track(self,job):
         task=asyncio.create_task(self.poll(job))
         self.active.add(task)
         task.add_done_callback(self.active.discard)
-        return pid
+
+    def restore_jobs(self):
+        for path in self.pending.glob('*.json'):
+            pid=path.stem
+            if not re.fullmatch(r'[a-zA-Z0-9_-]+',pid) or pid in self.jobs: continue
+            if (self.output/path.name).exists(): continue  # crash after committing final result
+            job=read_json(path,{})
+            if not isinstance(job,dict) or job.get('id')!=pid or not job.get('owner'): continue
+            if job.get('state') not in ACTIVE_STATES and not job.get('recoverable'): continue
+            self.jobs[pid]=job
+            if job.get('port')!=self.cfg['port']:
+                job.update(state='error',recoverable=True,error='请切回原 ComfyUI 端口后恢复跟踪')
+                continue
+            # A cancellation interrupted by exit is uncertain. Query ComfyUI,
+            # never replay /prompt, /queue deletion or /interrupt on startup.
+            if job['state']=='cancelling': job.update(state='queued')
+            if job.get('recoverable'): self.recover(pid,'local')
+            else: self.track(job)
+
+    def recover(self,pid,owner):
+        job=self.job(pid,owner)
+        if job.get('port')!=self.cfg['port']:
+            raise ValueError('请先切回原 ComfyUI 端口 '+str(job.get('port')))
+        if job.get('recoverable'):
+            job.update(state='queued',recoverable=False)
+            job.pop('error',None)
+        elif job['state'] in ACTIVE_STATES: return
+        else: raise ValueError('任务已结束')
+        self.save_pending(job)
+        self.track(job)
+
+    def unfinished(self,owner):
+        return [visible_job(job,summary=True) for job in self.jobs.values()
+                if (owner=='local' or job['owner']==owner_id(owner))
+                and (job['state'] in ACTIVE_STATES or job.get('recoverable'))]
 
     async def watch(self):
         while True:
@@ -283,24 +372,34 @@ class Engine:
 
     async def poll(self,job):
         pid=job['id']
+        revision=job.get('_revision',0)
+        def current():
+            return job['state'] in ('queued','running') and revision==job.get('_revision',0)
+        retry=True
         try:
             misses=0
             for i in range(10800):
-                if job['state']=='cancelled': return
+                if not current(): return
+                if job.get('port',self.cfg['port'])!=self.cfg['port']:
+                    raise ValueError('服务已切换，请切回原端口后恢复任务')
                 try:
                     result=(await self.req('/history/'+pid)).get(pid)
+                    if not current(): return
                     if result: break
                     if i%4==0:
                         queue=await self.req('/queue')
+                        if not current(): return
                         if any(row[1]==pid for row in queue.get('queue_running',[])): job['state']='running'
                         if not any(row[1]==pid for k in ('queue_running','queue_pending') for row in queue.get(k,[])):
                             misses+=1
                         else: misses=0
                 except ValueError:
+                    if not current(): return
                     misses+=1
                 if misses>10: raise ValueError('服务已断开或任务已从队列移除')
                 await asyncio.sleep(1)
             else: raise ValueError('等待绘图结果超时，请查看 ComfyUI 日志')
+            retry=False
             status=result.get('status',{})
             if status.get('status_str')=='error':
                 detail=next((m[1].get('exception_message') for m in status.get('messages',[]) if m[0]=='execution_error'),None)
@@ -308,38 +407,105 @@ class Engine:
             refs=[im for node in result.get('outputs',{}).values() for im in node.get('images',[])]
             refs=[im for im in refs if im.get('type')=='output'] or refs
             if not refs: raise ValueError('工作流未输出图片，请添加保存或预览图像节点')
+            retry=True
             from urllib.parse import urlencode
+            images=[]
             for i,item in enumerate(refs):
-                if job['state']=='cancelled': return
+                if not current(): return
+                if i<len(job['images']):
+                    saved=job['images'][i]
+                    if (re.fullmatch(re.escape(pid)+'_'+str(i)+r'\.(png|jpg|webp)',saved.get('name',''))
+                            and (self.output/saved['name']).is_file()):
+                        images.append(saved)
+                        continue
                 raw=await self.req('/view?'+urlencode({k:item[k] for k in ('filename','type','subfolder') if k in item}),raw=True,timeout=60)
+                if not current(): return
                 filename=pid+'_'+str(i)+image_ext(raw)
                 await asyncio.to_thread((self.output/filename).write_bytes,raw)
-                job['images'].append(dict(url='/output/'+filename,name=filename))
-            if job['state']=='cancelled': return
-            job.update(state='done',progress=1)
-            write_json(self.output/(pid+'.json'),job)
+                if not current(): return
+                images.append(dict(url='/output/'+filename,name=filename))
+                job['images']=images.copy()
+                self.save_pending(job)
+            if not current(): return
+            completed=dict(visible_job(job),state='done',progress=1,images=images,owner=job['owner'])
+            write_json(self.output/(pid+'.json'),completed)
+            job.update(completed)
+            try: (self.pending/(pid+'.json')).unlink(missing_ok=True)
+            except OSError: pass
         except Exception as err:
-            if job['state']!='cancelled': job.update(state='error',error=str(err)[:400])
+            if current():
+                job.update(state='error',error=str(err)[:400],recoverable=retry)
+                self.save_pending(job)
 
-    def history(self,owner):
+    def history(self,owner,cursor='',limit=32,summary=False):
+        """Index legacy sidecars once; read full settings only for the requested page."""
+        if not 1<=limit<=100: raise ValueError('每次可读取 1–100 条作品')
+        before=None
+        if cursor:
+            match=re.fullmatch(r'(\d{1,18}):([a-zA-Z0-9_-]+)',cursor)
+            if not match: raise ValueError('历史游标无效，请刷新')
+            before=(int(match[1]),match[2])
+        key=owner_id(owner)
+        index_path=self.home/'history-index.json'
+        with self.history_lock:
+            if self.history_index is None:
+                self.history_index=read_json(index_path,{})
+                if not isinstance(self.history_index,dict): self.history_index={}
+            index={}
+            with os.scandir(self.output) as files:
+                for entry in files:
+                    if not re.fullmatch(r'[a-zA-Z0-9_-]+\.json',entry.name): continue
+                    pid=entry.name[:-5]
+                    try: stat=entry.stat()
+                    except OSError: continue
+                    stamp=[stat.st_mtime_ns,stat.st_size]
+                    row=self.history_index.get(pid)
+                    if not isinstance(row,list) or len(row)!=4 or row[:2]!=stamp or not isinstance(row[2],int):
+                        job=read_json(Path(entry.path),{})
+                        if not isinstance(job,dict) or not job.get('images') or not isinstance(job.get('time'),int): continue
+                        row=[*stamp,job['time'],owner_id(str(job.get('owner','local')))]
+                    index[pid]=row
+            if index!=self.history_index:
+                self.history_index=index
+                try: write_json(index_path,index)
+                except OSError: pass  # old works are still readable on a read-only volume
+        rows=sorted(((row[2],pid) for pid,row in index.items()
+                    if (owner=='local' or row[3]==key) and (before is None or (row[2],pid)<before)),reverse=True)
         items=[]
-        for p in self.output.glob('*.json'):
-            job=read_json(p,{})
-            if not job.get('images') or owner!='local' and job.get('owner')!=owner: continue
-            items.append({k:v for k,v in job.items() if k!='owner'})
-        return sorted(items,key=lambda it:it['time'],reverse=True)
+        next_cursor=None
+        for stamp,pid in rows:
+            job=read_json(self.output/(pid+'.json'),{})
+            if not job.get('images') or owner!='local' and job.get('owner') not in (owner,key): continue
+            if len(items)==limit: return dict(items=items,nextCursor=next_cursor,hasMore=True)
+            items.append({**visible_job(job,summary),'id':pid})
+            next_cursor=f'{stamp}:{pid}'
+        return dict(items=items,nextCursor=None,hasMore=False)
 
     def job(self,pid,owner):
         if not re.fullmatch(r'[a-zA-Z0-9_-]+',pid): raise ValueError('无效任务编号')
-        job=self.jobs.get(pid) or read_json(self.output/(pid+'.json'),{})
-        if not job or owner!='local' and job['owner']!=owner: raise ValueError('没有找到此任务')
+        job=self.jobs.get(pid) or read_json(self.output/(pid+'.json'),{}) or read_json(self.pending/(pid+'.json'),{})
+        if not job or owner!='local' and job.get('owner') not in (owner,owner_id(owner)): raise ValueError('没有找到此任务')
         return job
 
     async def cancel(self,pid,owner):
         job=self.job(pid,owner)
         if job['state'] in ('queued','running'):
-            await self.req('/queue',json={'delete':[pid]},raw=True)
-            q=await self.req('/queue')
-            if any(row[1]==pid for row in q.get('queue_running',[])):
-                await self.req('/interrupt',json={'prompt_id':pid},raw=True)
+            if job.get('port',self.cfg['port'])!=self.cfg['port']: raise ValueError('服务已切换，请切回原端口')
+            previous=job['state']
+            job.update(state='cancelling',_revision=job.get('_revision',0)+1)
+            self.save_pending(job)
+            try:
+                async with self.queue_lock:
+                    await self.req('/queue',json={'delete':[pid]},raw=True)
+                    q=await self.req('/queue')
+                    if any(row[1]==pid for row in q.get('queue_running',[])):
+                        await self.req('/interrupt',json={'prompt_id':pid},raw=True)
+                    elif any(row[1]==pid for row in q.get('queue_pending',[])):
+                        raise ValueError('任务仍在等待，请稍后重试取消')
+            except Exception:
+                job.update(state=previous)
+                self.save_pending(job)
+                self.track(job)
+                raise
             job.update(state='cancelled')
+            self.save_pending(job)

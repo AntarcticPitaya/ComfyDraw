@@ -1,0 +1,79 @@
+/* NAI prompt editor: use the same theme tokens as the drawing controls. */
+.nai-modes,.nai-switch,.nai-row{display:flex;align-items:center}
+.nai-modes{justify-content:space-between;gap:8px;margin:0 0 10px;flex-wrap:wrap;scroll-margin-top:10px}
+.nai-switch{gap:3px;padding:3px;background:var(--field);border:1px solid var(--line-soft);border-radius:12px}
+.nai-switch button,#naiPromptPanel button{background:none;border:0;color:var(--txt2);font-size:13px;cursor:pointer}
+.nai-switch button{min-height:34px;border-radius:9px;padding:0 13px;font-weight:600}
+.nai-switch button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent)}
+#naiRouteHint{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--accent);font-size:12px;font-weight:600}
+#naiPromptPanel{margin-bottom:12px;min-width:0}
+.nai-hint{color:var(--txt2);font-size:12px;line-height:1.55;margin:0 0 10px}
+@media(max-width:350px){.nai-hint{font-size:11px;text-wrap:balance}}
+.nai-card,.nai-negative,.nai-interaction{background:var(--card);border:1px solid var(--line-soft);border-radius:14px;padding:4px 11px 11px;margin-bottom:10px;min-width:0}
+.nai-card{cursor:pointer;scroll-margin-block:8px}
+.nai-card.is-target{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-soft)}
+.nai-row{gap:5px;min-height:40px;margin-bottom:3px}
+.nai-row small{margin-left:auto;color:var(--txt2);font-size:11px}
+#naiPromptPanel .nai-title{padding:0 3px;min-width:0;min-height:38px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:650;color:var(--txt)}
+#naiPromptPanel .is-target .nai-title{color:var(--accent)}
+.nai-current{flex:none;background:var(--action);color:var(--ink);font-size:11px;font-weight:650;line-height:21px;padding:0 8px;border-radius:12px}
+.nai-rename{margin-left:auto}
+.nai-rename,.nai-remove{display:grid;place-items:center;flex:0 0 38px;min-height:38px;padding:0;border-radius:10px}
+.nai-row svg{width:17px;height:17px;stroke-linecap:round;stroke-linejoin:round}
+#naiPromptPanel textarea{min-height:68px;height:auto;width:100%;padding:10px 11px;resize:vertical;display:block;border-radius:10px;font-size:14px;line-height:1.6;outline:none}
+#naiPromptPanel textarea:focus{border-color:var(--accent)}
+#naiPromptPanel #naiAddCharacter,.nai-pair #naiAddRelation{background:var(--accent-soft);color:var(--accent);border-radius:11px;min-height:42px;font-weight:600}
+#naiPromptPanel #naiAddCharacter{width:100%;margin:0 0 10px}
+#naiPromptPanel button:disabled{opacity:.55;cursor:default}
+.nai-interaction{padding:0 12px}
+.nai-interaction summary,.nai-negative>label{font-size:13px;font-weight:600;color:var(--txt2);line-height:42px}
+.nai-interaction summary{cursor:pointer}
+.nai-pair{display:grid;grid-template-columns:minmax(0,1fr) 36px minmax(0,1fr);gap:9px 6px;padding-bottom:12px}
+.nai-pair label{font-size:12px;color:var(--txt2);display:grid;gap:6px;min-width:0}
+.nai-pair input,.nai-pair .cselect{min-width:0;width:100%}
+#naiPromptPanel #naiSwap{align-self:end;display:grid;place-items:center;min-height:42px;color:var(--accent);border-radius:10px}
+#naiPromptPanel #naiSwap:not(:disabled):is(:hover,:focus-visible){background:var(--accent-soft)}
+@media(max-width:380px){.nai-pair .cselect.compact{padding-inline:7px;font-size:12px;gap:4px}}
+.nai-action-picker,.nai-action-entry,#naiPairHint{grid-column:1/-1;min-width:0}
+.nai-action-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.nai-pair #naiAddRelation{padding:0 14px}
+.nai-pair input{padding:8px 10px;min-height:40px;font-size:13px;line-height:1.5}
+#naiActionTags,#naiPairHint{font-size:12px;color:var(--txt3);line-height:1.55}
+#naiActionTags{
+  display:flex;flex-wrap:wrap;gap:6px;align-content:start;max-height:162px;overflow-y:auto;
+  margin:7px -3px 0;padding:3px;scrollbar-width:thin;scrollbar-color:var(--line) transparent
+}
+#naiActionTags button{
+  border:1px solid var(--line-soft);border-radius:10px;background:var(--field);color:var(--txt2);
+  min-height:34px;padding:5px 10px;line-height:1.4
+}
+#naiActionTags button[aria-pressed=true]{background:var(--action);border-color:var(--action);color:var(--ink);font-weight:650}
+@media(hover:hover){
+  #naiActionTags button:hover{border-color:var(--accent)}
+}
+body.nai-enabled #tagContext{color:var(--accent);font-weight:600;overflow-wrap:anywhere}
+.nai-assist-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding:2px 2px 11px}
+.nai-assist-bar[hidden]{display:none}
+.nai-assist-copy{display:grid;gap:2px;min-width:0}
+.nai-assist-copy strong{color:var(--txt);font-size:13px;font-weight:650}
+.nai-assist-copy span{color:var(--txt3);font-size:11px;line-height:1.4}
+.nai-assist-switch{display:grid;place-items:center;flex:none;width:42px;height:26px;padding:2px;border:1px solid var(--line);border-radius:999px;background:var(--field);cursor:pointer;transition:background-color .16s,border-color .16s}
+.nai-assist-switch span{display:block;width:18px;height:18px;margin-right:auto;border-radius:50%;background:var(--txt3);transition:transform .16s,background-color .16s}
+.nai-assist-switch[aria-checked=true]{border-color:var(--accent);background:var(--accent)}
+.nai-assist-switch[aria-checked=true] span{transform:translateX(15px);background:var(--ink)}
+.nai-assist-switch:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+body.nai-enabled #page-tags.searching .tags-cat-card{display:block}
+body.nai-enabled #page-tags.searching .tags-cat-card #catChips{display:none!important}
+body.nai-enabled:not(.desk-desktop) #tagContext{
+  position:sticky;top:58px;z-index:3;background:var(--bg);padding:4px 0 8px;margin:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+}
+body.nai-enabled:not(.desk-desktop) #page-tags{scroll-padding-top:92px}
+@media(hover:hover){
+  #naiPromptPanel .nai-rename:hover{color:var(--accent);background:var(--field)}
+  #naiPromptPanel .nai-remove:hover{color:var(--rose);background:var(--field)}
+  .nai-card:not(.is-target):hover{border-color:var(--line)}
+}
+@media(prefers-reduced-motion:no-preference){
+  .nai-card,.nai-switch button{transition:background-color .12s}
+}

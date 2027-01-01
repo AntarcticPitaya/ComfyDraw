@@ -7,7 +7,6 @@
 .sl-switch svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
 .sl-switch button[aria-pressed=true]{color:var(--accent);background:var(--accent-soft);font-weight:670}
 body.page-motion-enabled .sl-switch button{transition:background-color .15s,color .15s,transform .12s}
-body.page-motion-enabled :is(#sl-remote,#drawStandard):not([hidden]){animation:studioPageIn .16s ease-out}
 .pc-switch{position:sticky;top:0;z-index:5;box-shadow:0 -12px 0 var(--bg)}
 #page-workflows,#page-console{scroll-padding-top:64px}
 .sl-pane{font-size:14px;line-height:1.55;overflow-wrap:anywhere}
@@ -151,3 +150,9 @@ body.page-motion-enabled :is(#sl-remote,#drawStandard):not([hidden]){animation:s
 #ccSettingsInfo{margin:0}
 #page-console .cc-onboarding{padding-top:10px}
 #page-console .cc-onboarding h2{color:var(--txt)}
+
+#sl-group .btn{flex:1;padding-inline:6px}
+#sl-coverage{display:block;text-align:center;color:var(--txt2);font-size:12px;margin:8px 0}
+#sl-draft{justify-content:space-between;margin:0 4px 8px;color:var(--txt2)}
+#sl-pending .sl-row{justify-content:space-between}
+#sl-pending .btn{color:var(--accent);font-size:13px}

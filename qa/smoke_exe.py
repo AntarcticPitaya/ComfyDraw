@@ -27,7 +27,7 @@ import psutil
 
 LOOPBACK = '127.0.0.1'
 PORT = 17965
-VERSION = '8.0.8'
+VERSION = '8.0.9'
 TITLE = '绘图台 Studio ' + VERSION
 USER = ctypes.WinDLL('user32', use_last_error=True)
 USER.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
@@ -35,6 +35,9 @@ USER.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
 USER.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 WINPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 RESOURCES = ('/', '/desk.js', '/desk.css', '/mark.png', '/tools/index.html',
+             '/tools/artist-alias-data.js', '/tools/artist-search.js', '/tools/artist-lab.js',
+             '/tools/motion.css', '/tools/motion.js', '/tools/drafts.js', '/tools/creative-backup.js',
+             '/tools/nai-tags.js', '/tools/nai-studio.js', '/tools/nai-studio.css',
              '/tools/desk-host.js', '/tools/desk-chat.js', '/tools/desk-creative.css',
              '/tools/desk-dialogs.css', '/tools/desk-chat.css', '/tools/worldbooks.js')
 

@@ -11,7 +11,7 @@ import server
 
 class ServerTest(unittest.IsolatedAsyncioTestCase):
     phone_fields={'online','device','vram','free','queue','managed',
-                  'fingerprint','power','control','shutting'}
+                  'fingerprint','power','control','jobRecovery','shutting'}
 
     async def asyncSetUp(self):
         # Run on a clean checkout without discovering the developer's own installation,
@@ -201,6 +201,12 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         core.stop.assert_not_called()
         core.stop=AsyncMock()
         core.cfg['control']=False
+        for queue in ({},{'queue_running':[1],'queue_pending':[]}):
+            core.req=AsyncMock(return_value=queue)
+            response,_=await self.json('/api/service',{'action':'stop'},{'X-Studio':'1'})
+            self.assertEqual(response.status,409)
+            core.stop.assert_not_called()
+        core.req=AsyncMock(return_value={'queue_running':[],'queue_pending':[]})
         response,_=await self.json('/api/service',{'action':'stop'},{'X-Studio':'1'})
         self.assertEqual(response.status,200)
         core.stop.assert_awaited_once()
@@ -254,7 +260,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         _,status=await self.json('/api/status',headers=other)
         self.assertNotIn('code',status)
         for headers in (phone,other):
-            for path in ('/api/local-status','/api/boot','/api/revoke','/api/config','/api/pair','/api/scan'):
+            for path in ('/api/local-status','/api/boot','/api/revoke','/api/revoke-device',
+                         '/api/device-permissions','/api/config','/api/pair','/api/scan'):
                 with self.subTest(path=path,headers=headers):
                     response,_=await self.json(path,{} if path not in ('/api/local-status','/api/boot') else None,headers)
                     self.assertEqual(response.status,403)
@@ -400,5 +407,257 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['name'],'导入 / shared-workflow')
         response,view=await self.json('/api/flow?name='+result['name'],headers={'X-Studio':'1'})
         self.assertEqual(response.status,200,view)
+
+    async def test_config_scan_and_missing_interpreter(self):
+        desktop={'X-Studio':'1'}
+        core=self.host.core
+        root=core.cfg['root']
+        with patch.object(server.engine.workflows,'discover',return_value=[]) as discover:
+            for body in ({'root':root,'extra':'other'},{'extra':root}):
+                response,_=await self.json('/api/scan',body,desktop)
+                self.assertEqual(response.status,200)
+                discover.assert_called_with(root)
+        self.host.enabled_until=0
+        response,data=await self.json('/api/config',{'lan':True,'control':True},desktop)
+        self.assertEqual(response.status,200)
+        self.assertTrue(data['control'])
+        self.assertGreater(data['expires'],110)
+        self.assertEqual(data['python'],'')
+        with self.assertRaisesRegex(ValueError,'python.exe'):
+            server.engine.Engine.launch(core)
+        core.req=AsyncMock(return_value={'queue_running':[],'queue_pending':[]})
+        for busy in ('active','submitting','queue'):
+            if busy=='active': core.active.add('job')
+            if busy=='submitting': self.host.submitting=1
+            if busy=='queue': core.req.return_value={'queue_running':[1],'queue_pending':[]}
+            response,_=await self.json('/api/config',{'port':8190},desktop)
+            self.assertEqual(response.status,409)
+            self.assertEqual(core.cfg['port'],8188)
+            core.active.clear()
+            self.host.submitting=0
+        core.req.return_value={'queue_running':[],'queue_pending':[]}
+        response,_=await self.json('/api/config',{'port':8190},desktop)
+        self.assertEqual(response.status,200)
+        self.assertEqual(core.cfg['port'],8190)
+
+    async def test_individual_device_revocation(self):
+        desktop={'X-Studio':'1'}
+        phones=[]
+        for name in ('A','B'):
+            _,data=await self.json('/api/claim',dict(code=f'{self.host.code:06d}',
+                fingerprint=self.host.fingerprint,name=name))
+            phones.append(data)
+        first,second=phones
+        _,data=await self.json('/api/local-status',headers=desktop)
+        self.assertEqual([d['name'] for d in data['devices']],['A','B'])
+        self.assertNotIn(first['token'],str(data))
+        _,data=await self.json('/api/revoke-device',{'id':first['device']},desktop)
+        self.assertEqual([d['name'] for d in data['devices']],['B'])
+        self.assertEqual(len(self.host.read_devices()),1)
+        for phone,code in ((first,401),(second,200)):
+            response,data=await self.json('/api/status',headers={'Authorization':'Bearer '+phone['token']})
+            self.assertEqual(response.status,code)
+            self.assertNotIn('devices',data)
+
+    async def test_device_permissions_are_persistent_and_cannot_override_master_switches(self):
+        desktop={'X-Studio':'1'}
+        self.host.devices.update(first='phone_a',second='phone_b')
+        a,b=({'Authorization':'Bearer phone_'+suffix} for suffix in ('a','b'))
+        self.host.core.cfg.update(control=True,power=True)
+        path='/api/device-permissions'
+        _,before=await self.json('/api/status',headers=desktop)
+        self.assertTrue(all(d['control'] and d['power'] for d in before['devices']))
+        for invalid in ({'id':'first','power':False},{'id':'first','power':'false','control':True}):
+            response,_=await self.json(path,invalid,desktop)
+            self.assertEqual(response.status,400)
+        response,_=await self.json(path,dict(id='unknown',power=True,control=True),desktop)
+        self.assertEqual(response.status,404)
+        response,local=await self.json(path,dict(id='first',power=False,control=False),desktop)
+        self.assertEqual(response.status,200)
+        self.assertTrue(local['control'] and local['power'])
+        self.assertNotIn('phone_a',str(local))
+        self.assertEqual(local['devices'],server.create().device_list())
+        _,sa=await self.json('/api/status',headers=a)
+        _,sb=await self.json('/api/status',headers=b)
+        self.assertFalse(sa['power'] or sa['control'])
+        self.assertTrue(sb['power'] and sb['control'])
+        for route,actions in (('/api/service',['start','stop','free','cancel']),
+                              ('/api/power',['shutdown','restart','cancel'])):
+            for action in actions:
+                response,_=await self.json(route,dict(action=action),a)
+                self.assertEqual(response.status,403)
+        self.host.core.req.assert_not_called()
+        self.host.core.launch.assert_not_called()
+        self.host.core.stop.assert_not_called()
+        self.power_cmd.assert_not_called()
+        self.host.core.status=AsyncMock(return_value=dict(online=True,queue=0,device='test'))
+        with patch.object(server.telemetry,'sample',return_value={}):
+            _,ma=await self.json('/api/console',headers=a)
+            _,mb=await self.json('/api/console',headers=b)
+            self.assertFalse(ma['canFree'])
+            self.assertTrue(mb['canFree'])
+        await self.json(path,dict(id='first',power=False,control=True),desktop)
+        _,sa=await self.json('/api/status',headers=a)
+        self.assertTrue(sa['control'])
+        self.assertFalse(sa['power'])
+        self.host.core.cfg.update(control=False,power=False)
+        _,sb=await self.json('/api/status',headers=b)
+        self.assertFalse(sb['power'] or sb['control'])
+        response,_=await self.json('/api/service',dict(action='start'),b)
+        self.assertEqual(response.status,403)
+
+    async def test_permissions_are_rechecked_after_queue_wait(self):
+        self.host.devices['first']='phone'
+        auth={'Authorization':'Bearer phone'}
+        desktop={'X-Studio':'1'}
+        core=self.host.core
+        core.cfg.update(control=True,power=True)
+        async def change(allowed):
+            response,_=await self.json('/api/device-permissions',dict(id='first',power=allowed,control=allowed),desktop)
+            self.assertEqual(response.status,200)
+        async def queue(path,*args,**kwargs):
+            self.assertEqual(path,'/queue')
+            await change(False)
+            return dict(queue_running=[],queue_pending=[])
+        core.req=AsyncMock(side_effect=queue)
+        for path,action in (('/api/service','stop'),('/api/service','free'),('/api/power','restart')):
+            await change(True)
+            response,_=await self.json(path,dict(action=action),auth)
+            self.assertEqual(response.status,403)
+        self.assertEqual(core.req.await_count,3)
+        core.stop.assert_not_called()
+        self.power_cmd.assert_not_called()
+
+    async def test_power_recovers_deadline_but_never_replays_command(self):
+        now=server.time.time()
+        # Windows boot_time() can derive its result from wall clock minus
+        # uptime. Advancing this fake clock must not simulate a PC reboot.
+        self.enterContext(patch.object(server.engine.psutil,'boot_time',return_value=now-3600))
+        self.power_cmd.side_effect=[Mock(returncode=0),Mock(returncode=1116)]
+        with patch.object(server.time,'time',return_value=now) as clock:
+            await self.host.windows_power('restart')
+            clock.return_value=now+20
+            reopened=server.create()
+            self.assertTrue(reopened.shutting)
+            self.assertEqual(reopened.power_status()['remaining'],40)
+            self.assertTrue(reopened.power_status()['unverified'])
+            self.assertEqual(reopened.power_status()['action'],'restart')
+            self.power_cmd.assert_called_once()
+            await reopened.windows_power('cancel')
+            self.assertFalse(reopened.shutting)
+            self.assertFalse(server.create().shutting)
+            clock.return_value=now+61
+            self.assertFalse(self.host.shutting)
+            self.assertEqual(self.power_cmd.call_count,2)
+
+    async def test_cancel_beats_delayed_poll_and_late_output(self):
+        core=self.host.core
+        for stage in ('/history/','/queue','/view?'):
+            entered,release=asyncio.Event(),asyncio.Event()
+            pid='job'
+            job=core.jobs[pid]=dict(state='queued',id=pid,owner='local',images=[])
+            async def delayed(path,**kw):
+                if path.startswith(stage) and not entered.is_set():
+                    entered.set()
+                    await release.wait()
+                if path=='/history/job':
+                    if stage=='/view?': return {pid:{'outputs':{'1':{'images':[{'filename':'img.png'}]}}}}
+                    return {}
+                if path.startswith('/view?'): return self.png({})
+                return dict(queue_running=[[0,pid]],queue_pending=[])
+            core.req=delayed
+            poll=asyncio.create_task(core.poll(job))
+            await asyncio.wait_for(entered.wait(),2)
+            await core.cancel(pid,'local')
+            release.set()
+            await asyncio.wait_for(poll,2)
+            self.assertEqual(job['state'],'cancelled')
+            self.assertFalse(job['images'])
+            self.assertEqual(list(core.output.iterdir()),[])
+
+    async def test_pending_survives_restart_without_resubmitting(self):
+        core=self.host.core
+        started=asyncio.Event()
+        async def pending(path,**kwargs):
+            if path=='/prompt': return {'prompt_id':'p1'}
+            started.set()
+            await asyncio.Event().wait()
+        core.req=pending
+        core.info=AsyncMock(return_value={})
+        with patch.object(server.engine.workflows,'compile_workflow',return_value={}):
+            await core.submit('基础文生图',{'text':'hello'},'local')
+        await asyncio.wait_for(started.wait(),2)
+        for task in list(core.active): task.cancel()
+        await asyncio.gather(*core.active,return_exceptions=True)
+        restarted=server.create().core
+        self.assertEqual(restarted.job('p1','local')['state'],'queued')
+        with self.assertRaises(ValueError): restarted.job('p1','someone-else')
+        restarted.req=AsyncMock(side_effect=[
+            {'p1':{'outputs':{'4':{'images':[{'filename':'one.png'},{'filename':'two.png'}]}}}},
+            self.png({}),ValueError('temporary outage')])
+        restarted.restore_jobs()
+        await asyncio.gather(*restarted.active)
+        self.assertTrue(restarted.unfinished('local')[0]['recoverable'])
+        restarted.req.side_effect=[
+            {'p1':{'outputs':{'4':{'images':[{'filename':'one.png'},{'filename':'two.png'}]}}}},
+            self.png({})]
+        restarted.recover('p1','local')
+        await asyncio.gather(*restarted.active)
+        self.assertEqual([c.args[0] for c in restarted.req.await_args_list],[
+            '/history/p1','/view?filename=one.png','/view?filename=two.png','/history/p1','/view?filename=two.png'])
+        self.assertEqual(len(restarted.job('p1','local')['images']),2)
+        self.assertEqual(len(restarted.history('local')['items']),1)
+        self.assertFalse(restarted.unfinished('local'))
+        self.assertFalse((core.pending/'p1.json').exists())
+
+    async def test_manual_metadata_refresh_and_last_good_fallback(self):
+        core=self.host.core
+        desktop={'X-Studio':'1'}
+        def source(models):
+            return {'CheckpointLoaderSimple':{'input':{'required':{'ckpt_name':[models]}}}}
+        core.req=AsyncMock(side_effect=[source(['A']),source(['A','B']),ValueError('offline')])
+        _,data=await self.json('/api/flow?name=基础文生图',headers=desktop)
+        self.assertFalse(data['metadataStale'])
+        await self.json('/api/flow?name=基础文生图',headers=desktop)
+        core.req.assert_awaited_once()
+        for stale in (False,True):
+            _,data=await self.json('/api/flow?name=基础文生图&refresh=1',headers=desktop)
+            self.assertEqual(data['metadataStale'],stale)
+            self.assertTrue(any(f.get('options')==['A','B'] for f in data['fields']))
+
+    async def test_cursor_history_is_scoped_and_stable_across_insert(self):
+        core=self.host.core
+        self.host.devices['paired']='phone'
+        auth={'Authorization':'Bearer phone'}
+        def add(pid,owner='phone'):
+            server.engine.write_json(core.output/(pid+'.json'),dict(id=pid,state='done',
+                name='flow',owner=owner,time=1234,images=[{'name':pid+'.png'}],values={'param':'saved'}))
+        for i in range(100): add('p'+str(i).zfill(3))
+        add('private','another')
+        _,page=await self.json('/api/history?limit=15&summary=1',headers=auth)
+        self.assertTrue(page['hasMore'])
+        self.assertEqual(len(page['items']),15)
+        self.assertNotIn('values',page['items'][0])
+        self.assertNotIn('owner',page['items'][0])
+        results=[i['id'] for i in page['items']]
+        add('z')
+        with patch.object(server.engine,'read_json',wraps=server.engine.read_json) as reads:
+            while page['hasMore']:
+                reads.reset_mock()
+                _,page=await self.json('/api/history?limit=15&cursor='+page['nextCursor'],headers=auth)
+                self.assertLessEqual(reads.call_count,17)
+                results.extend(i['id'] for i in page['items'])
+        self.assertEqual(results,['p'+str(i).zfill(3) for i in reversed(range(100))])
+        self.assertNotIn('phone',(server.HOME/'history-index.json').read_text())
+        _,item=await self.json('/api/job?id=p099',headers=auth)
+        self.assertEqual(item['values'],{'param':'saved'})
+        self.assertNotIn('owner',item)
+
+    async def test_port_conflict_is_diagnosed_without_launching_server(self):
+        with patch.object(server.web,'TCPSite') as site:
+            site.return_value.start=AsyncMock(side_effect=OSError(server.errno.EADDRINUSE,'ignored'))
+            with self.assertRaisesRegex(RuntimeError,'17965 已被占用'):
+                await self.host.handle(None)
+            self.assertIsNone(self.host.runner)
 
 if __name__=='__main__': unittest.main()

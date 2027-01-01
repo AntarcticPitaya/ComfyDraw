@@ -151,6 +151,9 @@ function updateApiHeader() {
   } else if (API_STATE.health === 'ok') {
     el.textContent = '在线 API · 已连接';
     el.className = 'conn on';
+  } else if (API_STATE.health === 'image_error') {
+    el.textContent = '在线 API · 取图失败';
+    el.className = 'conn off';
   } else if (API_STATE.health === 'error') {
     el.textContent = '在线 API · 连接失败';
     el.className = 'conn off';
@@ -172,6 +175,7 @@ function syncArtistLabAccountState() {
 }
 
 function applyBackendUi() {
+  window.PromptDraft?.change();
   const api = isApiMode();
   document.body.classList.toggle('api-mode', api);
   const studio = S.backend === 'studio';
@@ -184,8 +188,12 @@ function applyBackendUi() {
   }
   $('backendComfyBtn').querySelector('b').textContent = S.backend === 'comfy' ? '已启用' : '启用';
   $('drawModeRemote').setAttribute('aria-controls',S.backend === 'comfy' ? 'drawStandard' : 'sl-remote');
+  const switched = $('drawStandard').hidden !== studio;
   $('drawStandard').hidden = studio;
   $('sl-remote').hidden = !studio;
+  if (switched && document.body.dataset.page === 'draw') {
+    StudioMotion.enter($(studio ? 'sl-remote' : 'drawStandard'), studio ? 1 : -1);
+  }
   $('sl-direct').hidden = S.backend !== 'comfy';
   $('sl-settings-link').hidden = !studio;
   if (studio) window.StudioLink?.enterDraw();
@@ -213,6 +221,8 @@ function setBackend(mode) {
     if (next === 'api' && API_STATE.key && !API_STATE.balance) refreshApiCatalog({ announce: false });
     return;
   }
+
+  if (next !== 'api') window.NaiStudio?.disable();
 
   if (S.backend === 'comfy') S._dualBeforeApi = !!S.isDual;
   try {
@@ -499,7 +509,7 @@ function apiHttpError(status, data, text) {
   if (!raw && data && typeof data.msg === 'string') raw = data.msg;
   if (!raw) raw = text || '';
   const detail = sanitizeApiDetail(typeof raw === 'string' ? raw : JSON.stringify(raw));
-  const low = (code + ' ' + detail).toLowerCase();
+  const low = [code, errObj?.param, errObj?.type, detail].join(' ').toLowerCase();
 
   if (status === 401 || status === 403 || /invalid.*api.?key|unauthori[sz]ed|forbidden/.test(low)) {
     return makeApiError('API Key 无效或没有权限（HTTP ' + status + '）', 'auth', { status: status });
@@ -513,8 +523,12 @@ function apiHttpError(status, data, text) {
   if (status >= 500) {
     return makeApiError('服务商暂时不可用（HTTP ' + status + '）', 'server', { status: status });
   }
-  if ((status === 400 || status === 422) && /negative[_ ]prompt/.test(low)) {
-    return makeApiError(detail || '该服务不支持 negative_prompt', 'negative_prompt', { status: status });
+  if ((status === 400 || status === 422) && /negative[_ -]?prompt|负[面向](?:提示)?词/.test(low)) {
+    const reason = /too[_ ]long|too many|max(?:imum)?[_ ]?(?:len|tokens|characters)|exceed|at most|长度|过长|超限/.test(low)
+      ? '负向词超出长度限制'
+      : /unsupported|not supported|not permitted|not allowed|unrecognized|unknown|unexpected|extra_forbidden|不支持|未知字段/.test(low)
+      ? '当前接口不支持负向词字段' : '负向词格式或内容不符合接口要求';
+    return makeApiError(reason + (detail ? '：' + detail : ''), 'negative_prompt', {status});
   }
   return makeApiError(detail ? ('请求失败（HTTP ' + status + '）：' + detail) : ('请求失败（HTTP ' + status + '）'), 'http', { status: status, code: code });
 }
@@ -778,8 +792,9 @@ async function refreshApiCatalog(options) {
   updateApiBalanceUi();
 
   const results = await Promise.allSettled([fetchApiModels(), refreshApiBalance()]);
-  if (seq !== API_STATE.catalogSeq || !isApiMode()) return API_STATE.health === 'ok';
+  if (seq !== API_STATE.catalogSeq) return false;
   setApiBusy(false);
+  if (!isApiMode() && drawingSetup?.mode !== 'api') return false;
 
   const modelsOk = results[0].status === 'fulfilled';
   const balanceOk = results[1].status === 'fulfilled';
@@ -839,6 +854,36 @@ async function refreshApiBalanceAfterGeneration() {
    设置保存 / 清除
    ============================================================ */
 
+// Show the relevant connection card without losing the current drawing or
+// changing the selected backend just to configure online artist trials.
+let drawingSetup = null;
+function openDrawingSetup(page = 'draw', mode = 'api') {
+  drawingSetup = {page, mode};
+  showPage('settings');
+  jumpSettings('draw');
+  const card = $(mode === 'api' ? 'apiSettings' : 'comfySettings');
+  if (mode === 'api') card.classList.remove('api-only');
+  const input = mode === 'api' ? $(API_STATE.baseUrl ? 'apiKeyBox' : 'apiBaseBox') : $('hostBox');
+  requestAnimationFrame(() => {
+    if (document.body.dataset.page !== 'settings') return;
+    card?.scrollIntoView({block:'start'});
+    input?.focus({preventScroll:true});
+  });
+}
+
+function finishDrawingSetup(mode) {
+  updateDockSummary();
+  if (drawingSetup?.mode === mode && document.body.dataset.page === 'settings' &&
+      $('page-settings').dataset.section === 'draw') {
+    showPage(drawingSetup.page);
+  }
+}
+
+function leaveDrawingSetup() {
+  drawingSetup = null;
+  $('apiSettings')?.classList.add('api-only');
+}
+
 async function saveApiSettings() {
   if (S.generating) { toast('正在生成，请稍候'); return; }
   const baseRaw = $('apiBaseBox') ? $('apiBaseBox').value : API_STATE.baseUrl;
@@ -879,7 +924,8 @@ async function saveApiSettings() {
   API_STATE.lastBalanceError = '';
   updateApiSettingsIndicators();
   syncArtistLabAccountState();
-  await refreshApiCatalog({ announce: true });
+  updateDockSummary();
+  if (await refreshApiCatalog({ announce: true })) finishDrawingSetup('api');
 }
 
 async function clearApiSettingsKey() {
@@ -904,6 +950,7 @@ async function clearApiSettingsKey() {
   updateApiSettingsIndicators();
   updateApiBalanceUi();
   syncArtistLabAccountState();
+  updateDockSummary();
   toast('已移除 API Key');
 }
 
@@ -935,23 +982,29 @@ function makeApiFilename(mime) {
   return 'api_' + stamp + '_' + rand + apiFileExtension(mime);
 }
 
-function inspectApiImage(dataUrl) {
-  return new Promise(function (resolve) {
-    if (typeof Image === 'undefined') { resolve(null); return; }
-    let done = false;
+function inspectApiImage(dataUrl, signal) {
+  return new Promise(resolve => {
+    if (typeof Image === 'undefined' || signal?.aborted) return resolve(null);
     const img = new Image();
-    const finish = function (value) {
-      if (done) return;
-      done = true;
+    const failed = () => finish(null);
+    const finish = value => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', failed);
+      img.onload = img.onerror = null;
+      if (!value) img.removeAttribute('src');
       resolve(value);
     };
-    const timer = setTimeout(function () { finish(null); }, 5000);
-    img.onload = function () {
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) finish({ width: img.naturalWidth, height: img.naturalHeight });
-      else finish(null);
+    const timer = setTimeout(failed, 30000);
+    signal?.addEventListener('abort', failed, {once:true});
+    img.onload = async () => {
+      try {
+        if (img.decode) await img.decode();
+        if (!img.naturalWidth || !img.naturalHeight) return failed();
+        finish({width: img.naturalWidth, height: img.naturalHeight});
+      } catch (_) { failed(); }
     };
-    img.onerror = function () { finish(null); };
+    img.onerror = failed;
+    img.referrerPolicy = 'no-referrer';
     img.src = dataUrl;
   });
 }
@@ -973,11 +1026,10 @@ function extractApiImage(data) {
     raw = raw.trim();
     if (raw.startsWith('data:image/')) {
       const m = raw.match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
-      if (!m || raw.length < 1200) throw makeApiError('服务商返回的图片数据无效', 'protocol');
+      if (!m) throw makeApiError('服务商返回的图片数据无效', 'protocol');
       return { cacheSource: raw, mime: m[1].toLowerCase(), revisedPrompt: item.revised_prompt || '' };
     }
     raw = raw.replace(/\s+/g, '');
-    if (raw.length < 1000) throw makeApiError('服务商返回的图片数据过短', 'protocol');
     const mime = detectApiImageMime(raw);
     return { cacheSource: 'data:' + mime + ';base64,' + raw, mime: mime, revisedPrompt: item.revised_prompt || '' };
   }
@@ -1013,7 +1065,11 @@ function apiPrepareReference(dataUrl) {
 }
 function apiSyncReferenceUi() {
   const on = !!($('apiImg2ImgEnabled') && $('apiImg2ImgEnabled').checked);
-  const card = $('apiImg2ImgCard'); if (card) card.classList.toggle('off', !on);
+  const card = $('apiImg2ImgCard');
+  if (card) {
+    card.classList.toggle('off', !on);
+    $('apiImg2ImgBody').inert = !on;
+  }
   const ref = API_STATE.reference;
   if ($('apiReferencePreview')) $('apiReferencePreview').style.display = ref ? 'flex' : 'none';
   if ($('apiReferencePickBtn')) $('apiReferencePickBtn').style.display = ref ? 'none' : 'flex';
@@ -1047,42 +1103,63 @@ function apiDataUrlToBlob(dataUrl) {
   return new Blob([bytes], { type: mime });
 }
 
-async function requestOneApiImage(params) {
-  if (params.imageDataUrl) {
-    const form = new FormData();
-    form.append('image', apiDataUrlToBlob(params.imageDataUrl), 'reference.jpg');
-    form.append('model', params.model);
-    form.append('prompt', params.prompt);
-    form.append('n', '1');
-    form.append('size', params.w + 'x' + params.h);
-    form.append('strength', String(Math.max(0.05, Math.min(0.95, Number(params.strength) || 0.55))));
-    form.append('response_format', 'b64_json');
-    if (params.neg) form.append('negative_prompt', params.neg);
-    let result;
-    try {
-      result = await apiHttp(API_STATE.baseUrl + '/images/edits', { method: 'POST', headers: apiAuthHeaders(), body: form, timeoutMs: API_TIMEOUT_MS, signal: params.signal });
-    } catch (e) {
-      if (e && e.kind === 'http' && /404|405|not found|method not allowed|不支持.*(?:编辑|参考|图生图)|unsupported/i.test(e.message || '')) throw makeApiError('当前渠道不支持图生图编辑接口（/images/edits）：请换用支持该接口的渠道，或关闭参考图改用文生图。', 'img2img_unsupported', { status: e.status });
-      throw e;
-    }
-    const extracted = extractApiImage(result.data); const actual = await inspectApiImage(extracted.cacheSource);
-    return { dataUrl: extracted.cacheSource, mime: extracted.mime, width: actual ? actual.width : params.w, height: actual ? actual.height : params.h, revisedPrompt: extracted.revisedPrompt || '' };
+async function decodeApiResult(extracted, signal, negativeOmitted) {
+  const actual = await inspectApiImage(extracted.cacheSource, signal);
+  if (signal?.aborted) throw makeApiError('已取消等待图片', 'cancelled');
+  if (!actual) {
+    const remote = /^https?:/i.test(extracted.cacheSource);
+    throw makeApiError(remote ? '取图失败，链接可能已过期' : '图片无法解码，返回数据可能不完整',
+      'image_decode', {extracted, negativeOmitted});
   }
-  const payload = { model: params.model, prompt: params.prompt, n: 1, size: params.w + 'x' + params.h, response_format: 'b64_json' };
-  if (params.neg) payload.negative_prompt = params.neg;
-  const call = function (body) { return apiHttp(API_STATE.baseUrl + '/images/generations', { method: 'POST', headers: apiAuthHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), timeoutMs: API_TIMEOUT_MS, signal: params.signal }); };
-  let result;
-  try { result = await call(payload); }
-  catch (e) { if (e && e.kind === 'negative_prompt' && payload.negative_prompt && !params.signal.aborted) { const retryPayload = Object.assign({}, payload); delete retryPayload.negative_prompt; result = await call(retryPayload); } else { throw e; } }
-  const extracted = extractApiImage(result.data); const actual = await inspectApiImage(extracted.cacheSource);
-  return { dataUrl: extracted.cacheSource, mime: extracted.mime, width: actual ? actual.width : params.w, height: actual ? actual.height : params.h, revisedPrompt: extracted.revisedPrompt || '' };
+  return {dataUrl: extracted.cacheSource, mime: extracted.mime, ...actual,
+    revisedPrompt: extracted.revisedPrompt || '', negativeOmitted};
+}
+
+async function requestOneApiImage(params) {
+  const edit = !!params.imageDataUrl;
+  const endpoint = API_STATE.baseUrl + (edit ? '/images/edits' : '/images/generations');
+  const headers = apiAuthHeaders(edit ? {} : {'Content-Type': 'application/json'});
+  const fields = {model: params.model, prompt: params.prompt, n: 1, size: params.w + 'x' + params.h, response_format: 'b64_json'};
+  if (params.neg) fields.negative_prompt = params.neg;
+  const send = () => {
+    let body;
+    if (edit) {
+      body = new FormData();
+      body.append('image', apiDataUrlToBlob(params.imageDataUrl), 'reference.jpg');
+      for (const [name, value] of Object.entries(fields)) body.append(name, value);
+      body.append('strength', String(Math.max(0.05, Math.min(0.95, Number(params.strength) || 0.55))));
+    } else body = JSON.stringify(fields);
+    return apiHttp(endpoint, {method: 'POST', headers, body, timeoutMs: API_TIMEOUT_MS, signal: params.signal});
+  };
+  let result, negativeOmitted = false;
+  try {
+    result = await send();
+  } catch (e) {
+    if (edit && e.kind === 'http' && /404|405|not found|method not allowed|不支持.*(?:编辑|参考|图生图)|unsupported/i.test(e.message)) {
+      throw makeApiError('当前渠道不支持图生图编辑接口（/images/edits）。请切换渠道或关闭参考图。', 'img2img_unsupported', {status:e.status});
+    }
+    if (e.kind !== 'negative_prompt' || !params.neg || params.naiStudio || params.signal?.aborted) throw e;
+    params.onStage?.('服务拒绝了负向词，请选择如何处理');
+    const accepted = await uiConfirm(e.message + '\n可返回修改，或仅本张忽略负向词再发一次请求。再次提交可能计费。', {
+      title: '负向词未通过校验', cancelText:'返回修改', confirmText:'忽略并重试', danger:true
+    });
+    if (params.signal?.aborted) throw makeApiError('已取消本次在线请求', 'cancelled');
+    if (!accepted) throw e;
+    delete fields.negative_prompt;
+    negativeOmitted = true;
+    params.onStage?.('已按选择忽略负向词，正在重新提交…');
+    result = await send();
+  }
+  params.onStage?.('已收到响应，正在加载图片…');
+  const extracted = extractApiImage(result.data);
+  return decodeApiResult(extracted, params.signal, negativeOmitted);
 }
 
 function rememberApiMemoryImage(filename, source) {
-  if (!filename || !source || !/^data:image\//i.test(source)) return;
+  if (!filename || !source || !/^(?:data:image\/|https?:\/\/)/i.test(source)) return;
   if (!API_STATE.ephemeral[filename]) API_STATE.ephemeralOrder.push(filename);
   API_STATE.ephemeral[filename] = source;
-  while (API_STATE.ephemeralOrder.length > 2) {
+  while (API_STATE.ephemeralOrder.length > 8) {
     const old = API_STATE.ephemeralOrder.shift();
     delete API_STATE.ephemeral[old];
   }
@@ -1120,7 +1197,14 @@ function presentApiResult(result, ctx) {
   const exist = S.history.findIndex(function (x) { return x.filename === filename; });
   if (exist >= 0) S.history.splice(exist, 1);
   let promptSnapshot = null;
-  try { promptSnapshot = S.lastGen ? JSON.parse(JSON.stringify(S.lastGen)) : null; } catch (e) { promptSnapshot = S.lastGen || null; }
+  const source = ctx.prompt || S.lastGen;
+  if (source) {
+    promptSnapshot = {...source, negativeOmitted: !!result.negativeOmitted};
+    if (result.negativeOmitted) {
+      promptSnapshot.originalNeg = source.neg;
+      promptSnapshot.neg = '';
+    }
+  }
   S.history.unshift({
     filename: filename,
     seed: 0,
@@ -1134,13 +1218,28 @@ function presentApiResult(result, ctx) {
     mime: result.mime,
   });
   const historySaved = typeof persistHistory === 'function' && persistHistory();
-  pruneHistoryCache();
-  if (!historySaved) {
-    setStatus('图片已生成，但本机历史保存失败；请检查剩余存储空间');
-    if (typeof toast === 'function') toast('图片已生成，但历史记录保存失败', 4200);
-  } else {
-    setStatus('完成 ' + w + '×' + h + ' · 在线 API' + (ctx.total > 1 ? ' · ' + (ctx.index + 1) + '/' + ctx.total : ''));
-  }
+  const state = {cached: !!cached, historySaved: !!historySaved, filename};
+  if (cached && historySaved) setStatus('已保存到作品 · ' + w + '×' + h);
+  return state;
+}
+
+// NovelAI documents a plain-text alternative to its character prompt boxes:
+// `base | character 1 | character 2 ...`. Keep empty middle slots so prompts
+// cannot shift to the wrong character when the user deliberately skips one.
+function apiSnapshotNaiStudio() {
+  if (!window.NaiStudio || typeof window.NaiStudio.snapshot !== 'function') return null;
+  const value = window.NaiStudio.snapshot();
+  return value ? JSON.parse(JSON.stringify(value)) : null;
+}
+
+function apiComposeNaiStudioPositive(snapshot) {
+  const blocks = [String(snapshot.base || '').trim()];
+  const characters = Array.isArray(snapshot.characters) ? snapshot.characters : [];
+  for (const character of characters) blocks.push(String(character && character.positive || '').trim());
+  // Trailing empty boxes carry no later character prompt to misroute. Interior
+  // empty boxes must remain because the pipe count determines each slot.
+  while (blocks.length > 1 && !blocks[blocks.length - 1]) blocks.pop();
+  return blocks.join('|');
 }
 
 function startApiProgressTicker(index, total) {
@@ -1164,15 +1263,103 @@ function registerApiGenerationError(err) {
   if (typeof window.syncArtistLabAccount === 'function') { try { syncArtistLabAccount(); } catch (e) { } }
   if (err.kind === 'auth' || err.kind === 'network' || err.kind === 'timeout') {
     setApiHealth('error', err.message || '连接失败');
+  } else if (err.kind === 'image_decode' || err.kind === 'protocol') {
+    setApiHealth('image_error', err.message);
   } else if (isApiMode()) {
     updateApiHeader();
   }
   setApiSettingsMessage('❌ ' + (err.message || '在线生成失败'), 'error');
 }
 
+function showApiSaveWarning(state, paused) {
+  const warning = (!state.cached ? '图片仅本次可见，请立即保存' : '图片已缓存，请先另存') +
+    (!state.historySaved ? ' · 历史未写入' : '') + (paused ? ' · 后续生成已暂停' : '');
+  setStatus(warning);
+  toast(warning, 5000);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn';
+  button.textContent = '重试保存到作品';
+  button.onclick = async () => {
+    if (S.generating || generationOwnerBusy()) return;
+    button.disabled = true;
+    const item = S.history.find(entry => entry.filename === state.filename);
+    if (!item) return setStatus('记录已清除');
+    try {
+      if (!state.cached && getApiMemoryImage(state.filename)) {
+        const data = getApiMemoryImage(state.filename);
+        state.cached = await cacheHistoryImage(state.filename, data, true);
+        if (state.cached) {
+          item.cached = true;
+          delete API_STATE.ephemeral[state.filename];
+          API_STATE.ephemeralOrder = API_STATE.ephemeralOrder.filter(key => key !== state.filename);
+        }
+      }
+      state.historySaved = persistHistory();
+      if (state.cached && state.historySaved) {
+        historyViewKey = '';
+        setStatus('图片和参数已保存到作品');
+        return;
+      }
+      toast(historyStore.locked ? '请先在作品页恢复历史' : '写入仍失败，请先另存图片');
+    } finally { button.disabled = false; }
+  };
+  $('status').appendChild(button);
+}
+
+// Keep the provider response only in memory. A retry loads the same image,
+// never sends another generation request or persists an expiring signed URL.
+function offerImageRetry(error, ctx) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn';
+  button.textContent = '仅重试取图';
+  button.onclick = async () => {
+    if (S.generating || generationOwnerBusy() || !isApiMode()) return;
+    window.COMFY_GENERATION_LOCK = 'draw';
+    S.generating = true;
+    API_STATE.cancelReason = '';
+    API_STATE.abortCtrl = new AbortController();
+    $('genBtn').disabled = true;
+    $('stopBtn').style.display = 'flex';
+    setStatus('正在重新读取图片，不会重新生成…');
+    try {
+      const result = await decodeApiResult(error.extracted, API_STATE.abortCtrl.signal, error.negativeOmitted);
+      const state = await presentApiResult(result, ctx);
+      setApiHealth('ok', '');
+      if (!state.cached || !state.historySaved) showApiSaveWarning(state, false);
+      else {
+        setApiSettingsMessage('已重新取图并保存到作品', 'success');
+      }
+    } catch (e) {
+      setStatus(e.message);
+      if (e.kind === 'image_decode' || e.kind === 'cancelled') $('status').appendChild(button);
+    } finally {
+      S.generating = false;
+      window.COMFY_GENERATION_LOCK = null;
+      API_STATE.abortCtrl = null;
+      $('genBtn').disabled = false;
+      $('stopBtn').style.display = 'none';
+      updateDockSummary();
+      window.syncArtistLabBusy?.();
+    }
+  };
+  $('status').appendChild(button);
+}
+
 async function generateOnline() {
+  if (!API_STATE.baseUrl || !API_STATE.key) return openDrawingSetup('draw');
+  let naiStudio;
+  try { naiStudio = apiSnapshotNaiStudio(); }
+  catch (e) { toast('NAI 画图内容读取失败，请检查提示词后重试', 3600); return; }
   let pos = '';
-  if (S.isDual) {
+  if (naiStudio) {
+    if ([naiStudio.base, ...naiStudio.characters.map(c => c.positive)].some(text => text.includes('|'))) {
+      toast('竖线会改变角色顺序，请把各段分别填入 Base 和角色框', 3600);
+      return;
+    }
+    pos = apiComposeNaiStudioPositive(naiStudio);
+  } else if (S.isDual) {
     const b = $('baseBox'), l = $('leftBox'), r = $('rightBox');
     pos = [b && b.value.trim(), l && l.value.trim(), r && r.value.trim()].filter(Boolean).join(', ');
   } else {
@@ -1180,12 +1367,8 @@ async function generateOnline() {
   }
   if (!pos) {
     toast('正向提示词为空');
-    $('posBox').focus();
-    return;
-  }
-  if (!API_STATE.key) {
-    toast('请先在设置里填写在线 API 地址和 Key', 2600);
-    showPage('settings');
+    if (naiStudio) window.NaiStudio.reveal();
+    else $('posBox').focus();
     return;
   }
   const img2imgOn = !!($('apiImg2ImgEnabled') && $('apiImg2ImgEnabled').checked);
@@ -1196,12 +1379,35 @@ async function generateOnline() {
   let model = selectedApiModel();
   const modelBox = $('apiModelBox');
   if (modelBox && modelBox.value) model = modelBox.value;
+  if (naiStudio && !/^nai-diffusion-5-(?:full|curated)$/i.test(model)) {
+    toast('NAI 画图模式需要 NovelAI V5 Full 或 V5 Curated 模型，请先切换在线模型', 4200);
+    return;
+  }
   if (!API_STATE.models.some(function (m) { return m.id === model; })) {
+    if (naiStudio) {
+      toast('当前 API 模型列表里没有选中的 NovelAI V5 模型，请刷新模型列表后再生成', 4200);
+      return;
+    }
     model = API_STATE.models[0] ? API_STATE.models[0].id : API_DEFAULT_MODEL;
   }
-  const neg = S.isDual
+  const characters = naiStudio && Array.isArray(naiStudio.characters) ? naiStudio.characters : [];
+  if (naiStudio && characters.length > 22) {
+    toast('当前编辑器最多支持 22 个角色提示词框', 3600);
+    return;
+  }
+  if (naiStudio && characters.some(function (character) { return character && character.position != null; })) {
+    toast('当前 OpenAI 兼容接口无法传递角色坐标；请将角色位置设为自动后再生成', 4200);
+    return;
+  }
+  if (naiStudio && characters.some(function (character) { return character && String(character.negative || '').trim(); })) {
+    toast('当前 OpenAI 兼容接口只支持全局负面提示词；请清空角色独立负面词后再生成', 4200);
+    return;
+  }
+  const neg = naiStudio
+    ? String(naiStudio.negative || '').trim()
+    : (S.isDual
     ? (($('dualNegBox') && $('dualNegBox').value.trim()) || '')
-    : (($('negBox') && $('negBox').value.trim()) || '');
+    : (($('negBox') && $('negBox').value.trim()) || ''));
 
   let w = parseInt($('wBox').value, 10) || 832;
   let h = parseInt($('hBox').value, 10) || 1216;
@@ -1216,6 +1422,7 @@ async function generateOnline() {
     model: model,
     pos: pos,
     neg: neg,
+    naiStudio: naiStudio,
     steps: 0,
     cfg: 0,
     w: w,
@@ -1251,6 +1458,7 @@ async function generateOnline() {
 
   const completed = [];
   let lastError = null;
+  let incompleteSave = null;
   let cancelled = false;
 
   for (let i = 0; i < total; i++) {
@@ -1267,6 +1475,8 @@ async function generateOnline() {
         signal: API_STATE.abortCtrl.signal,
         imageDataUrl: referenceForRequest ? referenceForRequest.dataUrl : '',
         strength: referenceForRequest ? img2imgStrength : 0.55,
+        naiStudio: !!naiStudio,
+        onStage(message) { stopTicker(); setStatus(message); },
       });
       stopTicker();
     } catch (e) {
@@ -1276,8 +1486,12 @@ async function generateOnline() {
       break;
     }
     try {
-      presentApiResult(result, { index: i, total: total, w: w, h: h, model: model });
-      completed.push(result);
+      const state = await presentApiResult(result, {index:i, total, w, h, model, naiStudio});
+      completed.push({width:result.width, height:result.height});
+      if (!state.cached || !state.historySaved) {
+        incompleteSave = state;
+        break;
+      }
     } catch (e) {
       lastError = makeApiError('图片已返回，但显示或保存失败：' + (e.message || e), 'local');
       break;
@@ -1292,7 +1506,10 @@ async function generateOnline() {
   $('stopBtn').style.display = 'none';
   updateDockSummary();
 
-  if (lastError) {
+  if (incompleteSave) {
+    setApiHealth('ok', '');
+    showApiSaveWarning(incompleteSave, completed.length < total);
+  } else if (lastError) {
     registerApiGenerationError(lastError);
     if (completed.length) {
       setStatus('已完成 ' + completed.length + ' / ' + total + ' 张，第 ' + (completed.length + 1) + ' 张失败');
@@ -1301,6 +1518,10 @@ async function generateOnline() {
       $('progressBar').style.width = '0%';
       setStatus('失败：' + lastError.message);
       toast('在线生成失败：' + lastError.message, 5000);
+    }
+    if (lastError.kind === 'image_decode') {
+      setStatus((completed.length ? '已完成 ' + completed.length + ' 张 · ' : '') + lastError.message);
+      offerImageRetry(lastError, {index:0, total:1, w, h, model, prompt: S.lastGen});
     }
   } else if (cancelled) {
     if (!completed.length) $('progressBar').style.width = '0%';

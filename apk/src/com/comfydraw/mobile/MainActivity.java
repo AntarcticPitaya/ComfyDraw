@@ -275,7 +275,7 @@ public class MainActivity extends Activity {
             if (resultCode != RESULT_OK) return;
             final Uri uri = data != null ? data.getData() : null;
             if (uri == null || json == null) {
-                Toast.makeText(this, "未能保存世界书，请重新导出", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "未能保存文件，请重新导出", Toast.LENGTH_LONG).show();
                 return;
             }
             new Thread(new Runnable() {
@@ -286,7 +286,7 @@ public class MainActivity extends Activity {
                         try {
                             out.write(json.getBytes("UTF-8"));
                         } finally { out.close(); }
-                        runOnUiThread(new Runnable() { @Override public void run() { Toast.makeText(MainActivity.this, "世界书已导出", Toast.LENGTH_SHORT).show(); } });
+                        runOnUiThread(new Runnable() { @Override public void run() { Toast.makeText(MainActivity.this, "文件已导出", Toast.LENGTH_SHORT).show(); } });
                     } catch (Exception e) {
                         runOnUiThread(new Runnable() { @Override public void run() { Toast.makeText(MainActivity.this, "导出失败，请检查保存位置与可用空间", Toast.LENGTH_LONG).show(); } });
                     }
@@ -478,7 +478,7 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     if (isFinishing() || isDestroyed()) return;
                     if (pendingWorldbook != null || json == null || json.isEmpty()) {
-                        Toast.makeText(MainActivity.this, "请先完成当前导出并检查世界书内容", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(MainActivity.this, "请先完成当前导出并检查文件内容", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     pendingWorldbook = json;
@@ -561,10 +561,19 @@ public class MainActivity extends Activity {
         }
 
         // 完整生成历史保存在应用私有文件中，不受 WebView localStorage 容量和条数限制。
-        // 返回空串表示原生记录尚不存在/不可读，让旧版 localStorage 历史可以迁移。
+        // 空串只表示首次使用。异常返回非 JSON 哨兵，前端进入只读模式。
         @JavascriptInterface
         public synchronized String loadGenerationHistory() {
             return readHistory(generationHistoryFile());
+        }
+
+        @JavascriptInterface
+        public synchronized String loadGenerationHistoryBackup() {
+            return readHistory(historyBackupFile(generationHistoryFile()));
+        }
+
+        private File historyBackupFile(File file) {
+            return new File(file.getParentFile(), file.getName() + ".bak");
         }
 
         @JavascriptInterface
@@ -573,7 +582,8 @@ public class MainActivity extends Activity {
         }
 
         private String readHistory(File file) {
-            if (!file.isFile()) return "";
+            if (!file.exists()) return "";
+            if (!file.isFile()) return "#unreadable";
             FileInputStream in = null;
             try {
                 in = new FileInputStream(file);
@@ -586,7 +596,7 @@ public class MainActivity extends Activity {
                 return json;
             } catch (Exception e) {
                 android.util.Log.w("ComfyDraw", "读取生成历史失败", e);
-                return "";
+                return "#unreadable";
             } finally {
                 if (in != null) try { in.close(); } catch (Exception ignored) { }
             }
@@ -594,7 +604,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public synchronized boolean saveGenerationHistory(String json) {
-            return writeHistory(generationHistoryFile(), json);
+            File file = generationHistoryFile();
+            if (!writeHistory(file, json)) return false;
+            // Keep the latest complete snapshot separately. Never rotate a damaged file
+            // over the last good recovery copy; an interrupted backup leaves it intact.
+            writeHistory(historyBackupFile(file), json);
+            return true;
         }
 
         @JavascriptInterface
@@ -748,7 +763,7 @@ public class MainActivity extends Activity {
         public String getCachedImageUrl(String filename) {
             try {
                 File f = cacheFileFor(filename);
-                return f.exists() && f.length() > 1000 ? Uri.fromFile(f).toString() : "";
+                return f.isFile() && f.length() > 15 ? Uri.fromFile(f).toString() : "";
             } catch (Exception e) { return ""; }
         }
 
@@ -769,7 +784,7 @@ public class MainActivity extends Activity {
         public boolean hasCachedImage(String filename) {
             try {
                 File f = cacheFileFor(filename);
-                return f.exists() && f.length() > 1000;
+                return f.isFile() && f.length() > 15;
             } catch (Exception e) { return false; }
         }
 
@@ -839,23 +854,6 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
         }
 
-        @JavascriptInterface
-        public void pruneCachedImages(String filenamesJson) {
-            try {
-                JSONArray arr = new JSONArray((filenamesJson == null || filenamesJson.length() == 0) ? "[]" : filenamesJson);
-                java.util.HashSet<String> keep = new java.util.HashSet<String>();
-                for (int i = 0; i < arr.length(); i++) keep.add(cacheKey(arr.optString(i, "")));
-                File dir = historyCacheDir();
-                File[] files = dir.listFiles();
-                if (files == null) return;
-                for (File f : files) {
-                    String n = f.getName();
-                    int dot = n.lastIndexOf('.');
-                    String key = dot > 0 ? n.substring(0, dot) : n;
-                    if (!keep.contains(key)) { try { f.delete(); } catch (Exception ignored) { } }
-                }
-            } catch (Exception ignored) { }
-        }
     }
 
     private File historyCacheDir() {
@@ -930,7 +928,7 @@ public class MainActivity extends Activity {
 
     private synchronized boolean cacheImageFile(String urlStr, String filename) throws Exception {
         File dest = cacheFileFor(filename);
-        if (dest.exists() && dest.length() > 1000) return true;
+        if (dest.isFile() && dest.length() > 15) return true;
         boolean isData = urlStr != null && urlStr.startsWith("data:image/");
         if (urlStr == null || !(isData || urlStr.startsWith("http://") || urlStr.startsWith("https://"))) return false;
 
@@ -944,14 +942,13 @@ public class MainActivity extends Activity {
                 int comma = urlStr.indexOf(',');
                 if (comma < 0 || !urlStr.substring(0, comma).toLowerCase().contains(";base64")) return false;
                 byte[] decoded = Base64.decode(urlStr.substring(comma + 1), Base64.DEFAULT);
-                if (decoded == null || decoded.length <= 1000) return false;
+                if (decoded == null || decoded.length < 16 || guessImageMime(decoded) == null) return false;
                 out = new FileOutputStream(tmp);
                 out.write(decoded);
                 out.flush();
                 out.close();
                 out = null;
-                if (dest.exists()) dest.delete();
-                if (!tmp.renameTo(dest)) throw new Exception("缓存文件改名失败");
+                Os.rename(tmp.getAbsolutePath(), dest.getAbsolutePath());
                 return true;
             }
 
@@ -972,9 +969,14 @@ public class MainActivity extends Activity {
                 total += n;
             }
             out.flush();
-            if (total <= 1000) return false;
-            if (dest.exists()) dest.delete();
-            if (!tmp.renameTo(dest)) throw new Exception("缓存文件改名失败");
+            out.close();
+            out = null;
+            if (total < 16) return false;
+            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(tmp.getAbsolutePath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false;
+            Os.rename(tmp.getAbsolutePath(), dest.getAbsolutePath());
             return true;
         } finally {
             try { if (out != null) out.close(); } catch (Exception ignored) { }
@@ -1071,7 +1073,8 @@ public class MainActivity extends Activity {
                             fOk ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
                         try {
                             String js = "if(window.onSaveResult)window.onSaveResult("
-                                    + (fOk ? "true" : "false") + ",'" + fErr + "');";
+                                    + (fOk ? "true" : "false") + "," + org.json.JSONObject.quote(fErr)
+                                    + "," + org.json.JSONObject.quote(filename) + ");";
                             webView.evaluateJavascript(js, null);
                         } catch (Exception ignored) { }
                     }

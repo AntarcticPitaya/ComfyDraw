@@ -16,9 +16,9 @@ ANDROID = ROOT / 'apk'
 WWW = ROOT / 'project' / 'www'
 NS = '{http://schemas.android.com/apk/res/android}'
 ASSETS = """
-index.html studio.css studio-link.css studio-link.js dialog.js api.js console-panel.js
-skill-library.js llm-panel.js worldbooks.js app.js tags.js wf.js local_workflows.js
-cselect.js artist-data.js artist-nsfw-data.js artist-pixiv-uid-data.js artist-lab.js
+index.html motion.css motion.js studio.css nai-studio.css studio-link.css studio-link.js dialog.js api.js console-panel.js
+skill-library.js llm-panel.js worldbooks.js app.js tags.js nai-tags.js nai-studio.js drafts.js creative-backup.js wf.js local_workflows.js
+cselect.js artist-data.js artist-nsfw-data.js artist-pixiv-uid-data.js artist-alias-data.js artist-search.js artist-lab.js
 ARTIST-DATA-NOTICE.txt NAI5-SKILLS-LICENSE.txt NAI5-SKILLS-NOTICE.txt
 NAI-STYLE-CRAFT-LICENSE.txt NAI-STYLE-CRAFT-NOTICE.txt
 """.split()
@@ -66,6 +66,8 @@ def signing_config(jdk: Path):
 
 
 def build(stage: Path, output: Path):
+    from tools.shared_assets import verify
+    verify()
     if not os.getenv('JAVA_HOME') or not os.getenv('ANDROID_SDK_ROOT'):
         raise SystemExit('Set JAVA_HOME and ANDROID_SDK_ROOT. See BUILD.md.')
     jdk = Path(os.environ['JAVA_HOME']).resolve() / 'bin'

@@ -15,7 +15,9 @@
   }
   function syncPrompt() {
     const pos = positive(), neg = getActiveTextBox(true);
-    $('deskPosLabel').textContent = ({baseBox:'整体画面',leftBox:'左侧人物',rightBox:'右侧人物'})[pos.id] || '正向提示词';
+    $('deskPosLabel').textContent = window.NaiStudio?.isActive?.()
+      ? window.NaiStudio.targetLabel()
+      : (({baseBox:'整体画面',leftBox:'左侧人物',rightBox:'右侧人物'})[pos.id] || '正向提示词');
     for (const [field,source] of [[$('deskPos'),pos],[$('deskNeg'),neg]]) {
       if (field.value!==source.value) field.value=source.value;
     }
@@ -29,9 +31,15 @@
     };
   }
   $('deskTransfer').onclick = $('deskTagTransfer').onclick = () => {
-    const pos=positive().value;
-    if (!pos.trim()) return toast('请先填写正向提示词');
-    outer?.usePrompt(pos,getActiveTextBox(true).value);
+    const nai=window.NaiStudio?.snapshot();
+    const parts=nai ? [{name:'Base',text:nai.base},...nai.characters.map((c,i)=>({
+      name:'角色 '+(i+1)+' · '+c.name, text:c.positive
+    }))] : S.isDual ? ['baseBox','leftBox','rightBox'].map((id,i)=>({
+      name:['整体','左侧人物','右侧人物'][i],text:$(id).value
+    })) : [{name:'正向提示词',text:positive().value}];
+    const pos=parts.map(p=>p.text.trim()).filter(Boolean).join(', ');
+    if (!pos) return toast('请先填写正向提示词');
+    outer?.usePrompt(pos,nai ? nai.negative : getActiveTextBox(true).value,parts);
   };
   $('deskLocalFlows').onclick = () => outer?.openTools('studio');
   document.querySelectorAll('[data-desk-panel]').forEach(b=>{
@@ -39,6 +47,7 @@
   });
   window.deskTools = {
     closeLayers, syncPrompt,
+    artistTarget: outer?.deskNavigation.artistTarget,
     changed(name) {
       if (name==='tags') syncPrompt();
       outer?.deskNavigation.changed(name==='artists'?'lab':name);
@@ -95,7 +104,7 @@
       if (search) { e.preventDefault(); $(search).focus(); $(search).select(); }
     }
     if (e.ctrlKey && e.key==='Enter' && !e.repeat && !e.altKey && !e.shiftKey) {
-      const button=active()==='draw' && e.target.matches('#posBox,#negBox,.dual-box') ? $('genBtn') :
+      const button=active()==='draw' && e.target.matches('#posBox,#negBox,.dual-box,#naiPromptPanel textarea,#deskPos,#deskNeg') ? $('genBtn') :
                    active()==='artists' && e.target.matches('#alBody,#alNeg') ? $('alGenerate') : null;
       if (button && !button.disabled && !S.generating && !window.AL?.state.generating) {
         e.preventDefault(); button.click();

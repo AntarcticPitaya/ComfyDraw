@@ -149,8 +149,7 @@ body.desk-desktop #page-console :is(.cc-hold-btn,.cc-cancel-power,.cc-action.dan
   body.desk-desktop #page-console .cc-cancel-power {grid-column:1/-1}
 }
 @media (prefers-reduced-motion:no-preference) {
-  body.desk-desktop.page-motion-enabled #page-console .cc-view,
-  body.desk-desktop.page-motion-enabled #page-settings>.card {animation:deskSectionIn .2s cubic-bezier(.2,.8,.2,1)}
+  body.desk-desktop.page-motion-enabled #page-console .cc-view {animation:deskSectionIn .2s cubic-bezier(.2,.8,.2,1)}
 }
 @keyframes deskSectionIn {from{opacity:.72;transform:translateY(5px)}}
 /* Theme overrides for the embedded desktop page. This file loads after the

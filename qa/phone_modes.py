@@ -508,11 +508,13 @@ def drawing_test(browser):
         expect(pos).to_be_visible()
         assert "blue mountain hut" in pos.input_value()
         print("PASS paired console follows hotspot changes, disconnect and reconnect; drafts preserved")
+        saved_draft = pos.input_value()
         page.reload()
         expect(loc("#page-draw.active #sl-remote")).to_be_visible()
         expect(loc("#sl-run")).to_be_enabled()
         expect(flow).to_have_value(FLOWS[1])
         expect(model).to_have_value(MODELS[1])
+        expect(loc("#sl-main textarea").first).to_have_value(saved_draft)
         assert len(mock.online) == len(mock.remote) == 1, "reload triggered generation"
         print("PASS restart restores computer, selected backend, workflow and model")
         page.set_viewport_size(dict(width=320, height=710))

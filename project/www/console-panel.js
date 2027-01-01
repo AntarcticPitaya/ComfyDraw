@@ -56,6 +56,21 @@ function ccProcesses(data, message) {
   }
 }
 
+let ccClock,ccPlanId;
+function ccPlan(plan) {
+  if (ccPlanId===plan) return;
+  ccPlanId=plan;
+  clearInterval(ccClock);
+  const label=ccEl('ccPending').querySelector('strong');
+  if (!plan) {label.textContent='已安排关机或重启';return;}
+  const end=Date.now()+plan.remaining*1000;
+  const tick=()=>{
+    const secs=Math.ceil((end-Date.now())/1000);
+    label.textContent=(plan.unverified?'待核实 · ':'')+(plan.action==='restart'?'重启':'关机')+
+      (secs>0?' · 约 '+secs+' 秒':' · 请检查电脑状态');
+  };
+  tick();ccClock=setInterval(tick,1000);
+}
 function ccRenderSession(session) {
   const old = ccSession;
   ccSession = session;
@@ -85,7 +100,8 @@ function ccRenderSession(session) {
   ccEl('ccShutdownBtn').disabled = ccEl('ccRebootBtn').disabled = powerBlocked;
   if (powerBlocked) ccCancelHold();
   ccEl('ccPending').hidden = !s.shutting;
-  ccEl('ccCancelPower').disabled = busy || !s.shutting || !s.power;
+  ccPlan(s.shutting?s.powerAction:null);
+  ccEl('ccCancelPower').disabled = !connected || busy || !s.shutting || !s.power;
   ccSet('ccPowerTag', !connected ? '未连接' : s.power ? '已授权' : '未授权');
   ccSet('ccPowerHint', !connected ? '请先重新连接电脑' :
     !s.power ? '请在电脑端「连接手机」中开启「允许远程关机和重启」。' :

@@ -23,6 +23,10 @@
     A.maxCount = Number.isFinite(maxCount) && maxCount > 0 ? Math.floor(maxCount) : 0;
     if (A.maxCount && A.maxCount < A.minCount) A.maxCount = 0;
     A.nsfwFilter = ['all', 'main', 'has', 'none', 'sensitive', 'unknown'].indexOf(saved.nsfwFilter) >= 0 ? saved.nsfwFilter : 'all';
+    A.notes = Object.create(null);
+    for (var [name, note] of Object.entries(saved.notes || {})) {
+      if (typeof note === 'string' && note.trim()) A.notes[name] = note.slice(0, 64);
+    }
     var seenFavorites = Object.create(null);
     (Array.isArray(saved.favorites) ? saved.favorites : []).forEach(function (name) {
       if (typeof name !== 'string' || !name || seenFavorites[name]) return;
@@ -53,7 +57,7 @@
   }
   function persist() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({v:4, ctxOpen:A.ctxOpen, weightsExpanded:A.weightsExpanded, minCount:A.minCount, maxCount:A.maxCount, nsfwFilter:A.nsfwFilter, favorites:A.favorites, model:A.model, w:A.w, h:A.h, body:A.body, neg:A.neg, weights:A.weights, presets:A.presets, presetCategoryFilter:A.presetCategoryFilter}));
+      localStorage.setItem(KEY, JSON.stringify({v:4, ctxOpen:A.ctxOpen, weightsExpanded:A.weightsExpanded, minCount:A.minCount, maxCount:A.maxCount, nsfwFilter:A.nsfwFilter, favorites:A.favorites, notes:A.notes, model:A.model, w:A.w, h:A.h, body:A.body, neg:A.neg, weights:A.weights, presets:A.presets, presetCategoryFilter:A.presetCategoryFilter}));
       return true;
     } catch (e) { toast('本机存储空间不足，试验台设置未能保存'); return false; }
   }
@@ -136,6 +140,36 @@
   function copyWeights(weights) {
     return weights.map(function (w) { return { name:w.name, weight:w.weight }; });
   }
+  function labDialog(title, content) {
+    var panel = document.createElement('dialog');
+    panel.className = 'al-dialog';
+    panel.setAttribute('aria-label', title);
+    panel.innerHTML = '<header><strong></strong><button type="button" class="al-close">关闭</button></header>' + content;
+    panel.querySelector('strong').textContent = title;
+    panel.querySelector('.al-close').onclick = function () { panel.close(); };
+    panel.addEventListener('close', function () { panel.remove(); });
+    panel.addEventListener('click', function (e) {
+      if (e.target !== panel) return;
+      var rect = panel.getBoundingClientRect();
+      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) panel.close();
+    });
+    document.body.appendChild(panel);
+    panel.showModal();
+    return panel;
+  }
+  function editWeights() {
+    var panel = labDialog('调整权重', '<div class="al-weight-panel"></div>');
+    var nodes = [E('alWeightsEmpty'), E('alWeights'), E('alWeightsMore')];
+    var parent = nodes[0].parentElement, after = nodes[2].nextSibling;
+    var page = E('page-artists'), anchor = E('alBrowser');
+    var before = anchor.getBoundingClientRect().top;
+    // Reuse the actual controls, so touch scrolling keeps the same drag guard.
+    panel.querySelector('.al-weight-panel').append(...nodes);
+    panel.addEventListener('close', function () {
+      for (var node of nodes) parent.insertBefore(node, after);
+      page.scrollTop += anchor.getBoundingClientRect().top - before;
+    });
+  }
   function revealLabSection(id) {
     if (window.deskTools) {
       E(id).scrollIntoView({block:'nearest'});
@@ -147,11 +181,12 @@
     var page = E('page-artists');
     var target = page.scrollTop + section.getBoundingClientRect().top - bar.getBoundingClientRect().bottom - 10;
     if (Math.abs(target - page.scrollTop) < 2) return;
-    var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var reduced = !StudioMotion.enabled();
     page.scrollTo({top:target, behavior:reduced || Math.abs(target - page.scrollTop) > page.clientHeight ? 'auto' : 'smooth'});
   }
   window.jumpLab = function (id) {
     if (id === 'alArtistHistoryCard') E(id).open = true;
+    if (id === 'alBrowser' && !window.deskTools) E('alSearch').focus({preventScroll:true});
     revealLabSection(id);
   };
   async function previewHistory(item) {
@@ -172,7 +207,7 @@
     E('alOutputMeta').textContent = item.model + ' · ' + item.w + ' × ' + item.h;
     if (url) {
       E('alPreviewImg').onerror = unavailable;
-      setOutputStatus('正在查看历史图，当前编辑内容已保留。', 'ok');
+      setOutputStatus(item.negativeOmitted ? '未使用负向词 · 原输入：' + item.originalNeg : '正在查看历史图，当前编辑内容已保留。', 'ok');
     } else unavailable();
     revealLabSection('alOutput');
   }
@@ -180,6 +215,7 @@
     var box = E('alArtistHistory');
     var count = A.history.length;
     E('alHistoryCount').textContent = count + ' 张';
+    refreshComparison();
     E('alClearHistory').hidden = !count;
     E('alHistoryMore').hidden = historyVisible >= count;
     E('alHistoryLess').hidden = historyVisible <= 3 || count <= 3;
@@ -212,7 +248,9 @@
       loadArtistThumbnail(img, item);
       var small = document.createElement('small'); small.textContent = stamp;
       card.appendChild(img); card.appendChild(small);
-      card.addEventListener('click', function () { previewHistory(item); });
+      card._trial = item;
+      card.classList.toggle('is-a', compareA === item);
+      card.addEventListener('click', function () { compareTrial(item); });
       box.appendChild(card);
     });
   }
@@ -345,8 +383,8 @@
     A.limit = PAGE_SIZE;
     persist(); renderPostRange(); renderArtists();
   }
-  function prefixText() {
-    return A.weights.map(function (it) { return it.weight === 1 ? it.name : weightValue(it.weight) + '::' + it.name + '::'; }).join(', ');
+  function prefixText(weights) {
+    return (weights || A.weights).map(function (it) { return it.weight === 1 ? it.name : weightValue(it.weight) + '::' + it.name + '::'; }).join(', ');
   }
   function fullPrompt() { var p = prefixText(); return p ? (A.body.trim() ? p + ', ' + A.body.trim() : p) : A.body.trim(); }
   function renderPresets() {
@@ -417,28 +455,189 @@
       toast('已删除组合');
     });
   }
-  function importToDraw(snapshot) {
-    var prompt = snapshot ? snapshot.prompt : fullPrompt();
-    var negative = snapshot ? snapshot.neg : A.neg.trim();
-    if (!prompt) { toast('请先选择画师或填写主体提示词'); return; }
-    var dual = S.isDual;
-    function write(id, value) {
-      var box = E(id);
-      if (typeof clearActiveTags === 'function') clearActiveTags(id);
-      box.value = value;
-      box.dispatchEvent(new Event('input', {bubbles:true}));
-      box.dispatchEvent(new Event('change', {bubbles:true}));
+  function importTarget() {
+    if (S.backend === 'studio') {
+      return { label:'电脑工作流', pos:window.StudioLink?.promptBox(false), neg:window.StudioLink?.promptBox(true) };
     }
-    write(dual ? 'baseBox' : 'posBox', prompt);
-    write(dual ? 'dualNegBox' : 'negBox', negative || '');
-    if (dual && typeof setActiveDualBox === 'function') setActiveDualBox('baseBox', '基础');
-    showPage('draw');
-    revealDrawEditor();
-    toast(dual ? '已导入基础和负向提示词，左右角色保留' : '已导入正向和负向提示词', 1900);
+    if (window.NaiStudio?.isActive()) {
+      return { label:'NAI Base', pos:E('naiBase'), neg:E('naiNegative'), nai:window.NaiStudio.snapshot() };
+    }
+    return S.isDual
+      ? { label:'双人基础', pos:E('baseBox'), neg:E('dualNegBox'), dual:S.activeBoxId }
+      : { label:'正向提示词', pos:E('posBox'), neg:E('negBox') };
   }
-  function restoreTrial() {
-    var item = A.result;
+  function importToDraw(snapshot, localWorkflow) {
+    var src = snapshot || A;
+    var artists = prefixText(src.weights || []), prompt = snapshot ? snapshot.prompt : fullPrompt();
+    var negative = (src.neg || '').trim();
+    if (!prompt) { toast('请先选择画师或填写主体提示词'); return; }
+    var target = localWorkflow ? window.deskTools.artistTarget : importTarget;
+    var dst = target();
+    if (!dst?.pos) { toast('请先选择带正向提示词的本机工作流'); return; }
+    var old = { pos:dst.pos.value, neg:dst.neg?.value || '' };
+    function read() { return { pos:dst.pos.value, neg:dst.neg?.value || '' }; }
+    var panel = labDialog('导入 · ' + dst.label,
+      '<div id="alImportMode" class="al-segments"><button data-mode="add">只加画师串</button><button data-mode="merge">合并主体</button><button data-mode="replace">替换主体</button></div>' +
+      '<p class="al-import-note"></p><div class="al-paper" id="alImportPreview"></div>' +
+      '<button type="button" class="al-primary" id="alApplyImport">确认导入</button>');
+    var selected, next;
+    function join(a,b) { return a && b.trim() ? a + ', ' + b : a || b; }
+    function preview(mode) {
+      selected = mode;
+      var added = artists && (old.pos === artists || old.pos.startsWith(artists + ', ')) ? '' : artists;
+      var positive = mode === 'replace' ? prompt : join(added, old.pos);
+      if (mode === 'merge') positive = join(positive, (src.body || '').trim());
+      var neg = mode === 'add' || !dst.neg || !negative ? old.neg :
+        mode === 'replace' ? negative : join(old.neg, negative);
+      next = {pos:positive, neg:neg};
+      panel.querySelectorAll('[data-mode]').forEach(function (button) {
+        button.setAttribute('aria-pressed', String(button.dataset.mode === selected));
+      });
+      panel.querySelector('.al-import-note').textContent = (!dst.neg && negative && selected !== 'add'
+        ? '此工作流没有负向输入，试画负向词不会导入。'
+        : neg === old.neg ? '保留原负向词。' : mode === 'merge' ? '同时合并负向词。' : '将替换原负向词。') +
+        (dst.nai || dst.dual ? '保留角色提示词。' : '');
+      E('alImportPreview').textContent = '原文\n' + (old.pos || '（空）') + '\n\n导入后\n' + positive +
+        (dst.neg ? '\n\n负向词' + (neg === old.neg ? ' · 不变' : '\n' + (old.neg || '（空）') + '\n→') + '\n' + (neg || '（空）') : '');
+      var same = positive === old.pos && neg === old.neg;
+      E('alApplyImport').disabled = same;
+      E('alApplyImport').textContent = same ? '内容已相同' : '确认导入';
+    }
+    panel.querySelectorAll('[data-mode]').forEach(function (button) {
+      button.disabled = !artists && button.dataset.mode === 'add';
+      button.onclick = function () { preview(button.dataset.mode); };
+    });
+    preview(!old.pos.trim() && !old.neg.trim() ? 'replace' : artists ? 'add' : 'merge');
+    function write(field, value) {
+      if (!field || field.value === value) return;
+      if (field.id && !localWorkflow) clearActiveTags(field.id);
+      field.value = value;
+      field.dispatchEvent(new Event('input', {bubbles:true}));
+      field.dispatchEvent(new Event('change', {bubbles:true}));
+    }
+    E('alApplyImport').onclick = function () {
+      var current = target();
+      if (current?.pos !== dst.pos || current.neg !== dst.neg || read().pos !== old.pos || read().neg !== old.neg) {
+        panel.close(); toast('绘图内容已变动，请重新导入'); return;
+      }
+      panel.close();
+      var owner = dst.pos.ownerDocument;
+      owner.getElementById('alUndoImport')?.remove();
+      var oldTags = [dst.pos, dst.neg].map(function (f) { return f && S.activeTags[f.id]; });
+      write(dst.pos, next.pos); write(dst.neg, next.neg);
+      if (dst.dual) setActiveDualBox('baseBox','基础');
+      if (!localWorkflow) updateCounts();
+      var afterNai = dst.nai && window.NaiStudio.snapshot();
+      var undo = owner.createElement('button');
+      if (localWorkflow) undo.className = 'soft accent';
+      undo.type = 'button'; undo.id = 'alUndoImport'; undo.textContent = '已导入画师串 · 撤销';
+      (dst.pos.closest('label') || dst.pos).before(undo);
+      undo.onclick = function () {
+        var now = target();
+        if (now?.pos !== dst.pos || now.neg !== dst.neg || read().pos !== next.pos || read().neg !== next.neg ||
+            (afterNai && (now.nai.model !== afterNai.model || JSON.stringify(now.nai.characters) !== JSON.stringify(afterNai.characters)))) {
+          if (!localWorkflow) toast('导入后已编辑，已保留当前内容');
+          undo.remove(); return;
+        }
+        undo.remove();
+        if (dst.nai) window.NaiStudio.applySnapshot(dst.nai);
+        else {
+          write(dst.pos, old.pos); write(dst.neg, old.neg);
+          if (dst.dual) setActiveDualBox(dst.dual);
+        }
+        [dst.pos, dst.neg].forEach(function (field,i) { if (field && oldTags[i]) S.activeTags[field.id] = oldTags[i]; });
+        if (!localWorkflow) { updateCounts(); revealDrawEditor(); }
+        var focus = dst.nai ? window.NaiStudio.targetBox(false) : dst.dual ? E(dst.dual) : dst.pos;
+        if (window.deskTools) focus.focus({preventScroll:true});
+        if (!localWorkflow) toast('已撤销导入');
+      };
+      if (localWorkflow) dst.reveal(); else showPage('draw');
+      if (dst.pos.closest('details')) dst.pos.closest('details').open = true;
+      undo.scrollIntoView({block:'center'});
+    };
+  }
+  var compareA = null, compareMode = false;
+  function selectPair() {
+    compareA = null;
+    compareMode = !compareMode;
+    refreshComparison();
+  }
+  function refreshComparison() {
+    var button = E('alCompare');
+    if (A.history.length < 2 || compareA && !A.history.includes(compareA)) { compareMode = false; compareA = null; }
+    button.hidden = A.history.length < 2;
+    button.setAttribute('aria-pressed', String(compareMode));
+    button.textContent = !compareMode ? 'A/B 对比' : compareA ? '再选一张 B · 取消' : '请先选择 A · 取消';
+    for (var card of E('alArtistHistory').children)
+      card.classList.toggle('is-a', !!compareA && card._trial === compareA);
+  }
+  function compareTrial(item) {
+    if (!compareMode) return previewHistory(item);
+    if (!compareA || compareA === item) {
+      compareA = compareA === item ? null : item;
+      refreshComparison(); return;
+    }
+    var pair = [compareA, item];
+    selectPair();
+    var panel = labDialog('试画对比 · A / B', '<div class="al-pair"></div><div class="al-differences"></div>');
+    panel.classList.add('al-comparison');
+    pair.forEach(async function (trial, i) {
+      var tile = document.createElement('div');
+      tile.innerHTML = '<b>' + (i ? 'B' : 'A') + '</b><img alt="图片不可用"><button type="button">只恢复提示词</button><button type="button">恢复可用参数</button>';
+      var buttons = tile.querySelectorAll('button');
+      buttons.forEach(function (button, index) {
+        button.disabled = !Array.isArray(trial.weights);
+        button.onclick = function () { panel.close(); restoreTrial(trial, index === 1); };
+      });
+      panel.querySelector('.al-pair').appendChild(tile);
+      var url = typeof artistHistoryUrl === 'function' ? await artistHistoryUrl(trial) : artistHistoryImage(trial);
+      if (url && tile.isConnected) tile.querySelector('img').src = url;
+    });
+    var grid = panel.querySelector('.al-differences');
+    function row(key, values) {
+      var line = document.createElement('div');
+      line.className = 'al-diff-line' + (values[0] !== values[1] ? ' changed' : '');
+      var title = document.createElement('b');
+      title.textContent = key + (values[0] !== values[1] ? ' · 不同' : '');
+      line.append(title);
+      values.forEach(function (v) {
+        var cell = document.createElement('span');
+        cell.textContent = v || '—';
+        line.append(cell);
+      });
+      grid.append(line);
+    }
+    var weights = pair.map(function (t) {
+      return new Map((t.weights || []).map(function (w,i) { return [w.name, '#' + (i+1) + '  × ' + weightValue(w.weight)]; }));
+    });
+    var names = new Set([...weights[0].keys(), ...weights[1].keys()]);
+    for (var name of names) row(name, weights.map(function (m) { return m.get(name); }));
+    row('主体', pair.map(function (t) { return t.body ?? t.prompt; }));
+    row('负向', pair.map(function (t) { return t.negativeOmitted ? '未使用' : t.neg; }));
+    row('模型', pair.map(function (t) { return t.model + (modelAvailable(t.model) ? '' : '（当前列表未提供）'); }));
+    row('尺寸', pair.map(function (t) { return t.w + ' × ' + t.h; }));
+    row('种子', pair.map(function (t) { return t.seed == null ? '未提供' : String(t.seed); }));
+  }
+  function modelAvailable(id) {
+    var list = apiState()?.models || [];
+    return list.some(function (m) { return m.id === id; });
+  }
+  function restoreTrial(item, withParams) {
     if (!item || !Array.isArray(item.weights)) return;
+    var skipped = [];
+    if (withParams) {
+      if (modelAvailable(item.model)) {
+        A.model = item.model;
+        A.optionSig = ''; syncOptions();
+      } else skipped.push('模型未列出');
+      var w = item.requestW || item.w, h = item.requestH || item.h;
+      function supported(id, value) { return [...E(id).options].some(function (o) { return o.value === String(value); }); }
+      if (supported('alWidth', w) && supported('alHeight', h)) {
+        A.w = Number(w); A.h = Number(h);
+        E('alWidth').value = String(A.w); E('alHeight').value = String(A.h);
+        E('alWidth')._syncLabel?.(); E('alHeight')._syncLabel?.(); updateLabSpec();
+      } else skipped.push('尺寸不可用');
+    }
     A.weights = copyWeights(item.weights);
     A.body = item.body || ''; A.neg = item.neg || '';
     E('alBody').value = A.body;
@@ -446,7 +645,8 @@
     A.ctxOpen = true;
     persist(); renderWeights(); renderPrefix(); renderContext(); updateArtistRows();
     revealLabSection('alPromptBuilder');
-    toast('已恢复这张图的画师串和提示词');
+    toast(skipped.length ? '已恢复提示词和可用参数，已跳过：' + skipped.join('、') :
+      withParams ? '已恢复提示词、模型和尺寸' : '已恢复画师串和提示词');
   }
 
   function afterGenerateUi() { if (typeof updateDockSummary === 'function') updateDockSummary(); }
@@ -487,6 +687,11 @@
     preview.appendChild(body);
     E('alFullMeta').textContent = fullPrompt().length + ' 字符 · 仅发送一次测试请求';
     if (!A.ctxOpen) E('alCtxSummary').textContent = text || '尚未选择画师';
+    var quick = E('alQuickWeights');
+    if (quick) {
+      quick.disabled = !A.weights.length;
+      quick.textContent = A.weights.length ? '已选 ' + A.weights.length + ' 位 · 调权重' : '未选择画师';
+    }
     var clear = E('alClear');
     clear.disabled = !A.weights.length;
     clear.textContent = A.weights.length ? '清空 ' + A.weights.length : '清空';
@@ -590,7 +795,7 @@
     if (A.weights.length <= 3) return;
     A.weightsExpanded = !A.weightsExpanded;
     persist();
-    renderWeights();
+    StudioMotion.resize(E('alWeights'), renderWeights);
   }
   function isChosen(name) { return typeof name === 'string' && name.length > 0 && A.weights.some(function (it) { return it.name === name; }); }
   function isFavorite(name) { return typeof name === 'string' && A.favoriteLookup[name] === true; }
@@ -616,11 +821,28 @@
     if (status === 'sensitive') return '未发现 q/e NSFW；发现 Danbooru s（敏感）评级作品 ' + r.sensitiveCount.toLocaleString('en-US') + ' 件。' + detail;
     return '快照中未发现 q/e NSFW 或 s（敏感）评级作品。' + detail;
   }
+  var aliasStatus = 'idle', activeQuery = null, aliasSnapshot = '';
+  var bypassFilters = '', hiddenMatches = 0;
+  function loadAliases() {
+    if (aliasStatus !== 'idle') return;
+    aliasStatus = 'loading';
+    E('alResultCount').textContent = '正在加载离线别名…';
+    ArtistSearch.load(A.records, function (meta) {
+      aliasStatus = meta ? 'ready' : 'missing';
+      aliasSnapshot = meta && meta.snapshot || '';
+      if (aliasSnapshot) E('alSourceLine').append(' · 历史别名 ' + aliasSnapshot);
+      if (meta && meta.withUID && !A.pixivSummary) A.pixivSummary = meta;
+      if (!meta) {
+        E('alSearch').placeholder = A.pixivSummary ? '画师名或 Pixiv UID' : '搜索画师名';
+        E('alSearch').setAttribute('aria-label', E('alSearch').placeholder);
+      }
+      renderArtists();
+    });
+  }
   function filterPredicate() {
-    var q = A.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     var m = A.filter;
-    if (!q.length && m === 'all' && A.nsfwFilter === 'all' && !A.minCount && !A.maxCount) return A.records;
-    return A.records.filter(function (r) {
+    var filtered = m !== 'all' || A.nsfwFilter !== 'all' || A.minCount || A.maxCount;
+    function accept(r) {
       if ((A.minCount || A.maxCount) && !(r.count > 0)) return false;
       if (A.minCount && r.count < A.minCount) return false;
       if (A.maxCount && r.count > A.maxCount) return false;
@@ -635,13 +857,37 @@
       if (m === 'maleLoose' && !(r.mask & 4)) return false;
       if (m === 'snapshotOnly' && r.mask !== 8) return false;
       if (m === 'favorites' && !isFavorite(r.name)) return false;
-      if (q.length) {
-        var nameMatch = q.every(function (term) { return r.name.indexOf(term) >= 0; });
-        var uidMatch = !!r.pixivUid && q.every(function (term) { return r.pixivUid.indexOf(term) >= 0; });
-        if (!nameMatch && !uidMatch) return false;
-      }
       return true;
-    });
+    }
+    // Temporary results belong only to this query and filter combination.
+    var state = JSON.stringify([A.query, A.filter, A.nsfwFilter, A.minCount, A.maxCount]);
+    if (bypassFilters !== state) bypassFilters = '';
+    var found = ArtistSearch.search(A.records, A.query, filtered && !bypassFilters ? accept : null);
+    hiddenMatches = 0;
+    if (found.query && filtered && !found.query.hint && !found.results.length && aliasStatus !== 'loading' && !bypassFilters) {
+      hiddenMatches = ArtistSearch.search(A.records, A.query).results.length;
+    }
+    activeQuery = found.query;
+    return found.results;
+  }
+  function artistInfo(r) {
+    var panel = labDialog('画师资料', '<div class="al-paper"></div><label>我的备注<input type="text" id="alNote" maxlength="64" autocomplete="off" placeholder="仅在本机显示，不会写入提示词"></label><button type="button" class="al-primary">保存备注</button>');
+    var lines = [r.name, '作品快照 ' + (window.AL_DATA.meta.snapshot || '日期未知') + ' · ' + (r.count ? formatCount(r.count) + ' 作品' : '无作品数'),
+      'V5 试验 · ' + (badges(r, true) || '未收录')];
+    if (r.pixivUid) lines.push('Pixiv UID ' + r.pixivUid);
+    var ids = ArtistSearch.identities(r);
+    if (ids.length) lines.push('', '历史别名和账号 · ' + aliasSnapshot, ...ids);
+    else lines.push(aliasStatus === 'loading' ? '离线别名加载中，请稍后重新查看' : '暂无其他别名');
+    panel.querySelector('.al-paper').textContent = lines.join('\n');
+    var note = E('alNote');
+    note.value = A.notes[r.name] || '';
+    panel.querySelector('.al-primary').onclick = function () {
+      var before = A.notes[r.name];
+      if (note.value.trim()) A.notes[r.name] = note.value.trim(); else delete A.notes[r.name];
+      if (!persist()) { A.notes[r.name] = before; return; }
+      panel.close();
+      renderArtists();
+    };
   }
   function renderCategories() {
     var m = window.AL_DATA.meta;
@@ -666,8 +912,7 @@
       });
       box.appendChild(b);
     });
-    E('alSortMode').textContent = A.records[0] && A.records[0].count > 0 ? '作品数从高到低' : '目录顺序';
-    E('alSourceLine').textContent = (m.snapshot ? 'Danbooru 快照 ' + m.snapshot : '快照') + (A.nsfwSummary && A.nsfwSummary.snapshot ? ' · NSFW 评级 ' + A.nsfwSummary.snapshot : ' · NSFW 评级未载入') + ' · 点击标签可展开 / 收起画师串';
+    E('alSourceLine').textContent = (m.snapshot ? 'Danbooru 快照 ' + m.snapshot : '快照') + (A.nsfwSummary && A.nsfwSummary.snapshot ? ' · NSFW 评级 ' + A.nsfwSummary.snapshot : '') + ' · 点选画师加入或移出画师串';
   }
   function renderNsfwFilterOptions() {
     var select = E('alNsfwFilter');
@@ -702,7 +947,7 @@
     var name = b.dataset.artist, chosen = isChosen(name);
     if (b.getAttribute('aria-pressed') === String(chosen)) return;
     b.setAttribute('aria-pressed', String(chosen));
-    b.setAttribute('aria-label', name + (b.dataset.uid ? '，Pixiv UID ' + b.dataset.uid : '') + (chosen ? '，已选，再次点击取消' : '，加入画师串'));
+    b.setAttribute('aria-label', name + (b.dataset.match ? '，' + b.dataset.match : '') + (b.dataset.uid ? '，Pixiv UID ' + b.dataset.uid : '') + (chosen ? '，已选，再次点击取消' : '，加入画师串'));
   }
   function markFavorite(b) {
     var name = b.dataset.artist, on = isFavorite(name);
@@ -728,34 +973,69 @@
     for (var i = list.childElementCount; i < n; i++) {
       var r = all[i]; var li = document.createElement('li'); li.className = 'al-artist-item';
       var b = document.createElement('button'); b.type = 'button'; b.className = 'al-artist'; b.dataset.artist = r.name;
+      var matched = ArtistSearch.explain(r, activeQuery);
+      if (matched) b.dataset.match = matched;
       if (r.pixivUid) b.dataset.uid = r.pixivUid;
       markArtist(b);
       var check = document.createElement('span'); check.className = 'al-check'; check.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l3.3 3.4L13 4.6"/></svg>';
       var name = document.createElement('span'); name.className = 'al-name'; name.appendChild(document.createTextNode(r.name));
-      if (r.pixivUid) { var uid = document.createElement('span'); uid.className = 'al-pixiv-id'; uid.textContent = 'UID ' + r.pixivUid; uid.title = 'Pixiv UID ' + r.pixivUid + ' · 来源：Danbooru 公开画师主页链接快照'; name.appendChild(document.createTextNode(' ')); name.appendChild(uid); }
+      if (matched) {
+        var hint = document.createElement('span'); hint.className = 'al-match';
+        hint.textContent = matched; name.appendChild(hint);
+      }
+      var clues = [A.notes[r.name]];
+      if (activeQuery && r.aliases) {
+        var account = ArtistSearch.identities(r).find(function (v) { return v.includes(' · @') && v !== matched; });
+        if (account) clues.push(account);
+      }
+      if (clues.some(Boolean)) {
+        var clue = document.createElement('span'); clue.className = 'al-clue';
+        clue.textContent = clues.filter(Boolean).join(' · '); name.appendChild(clue);
+      }
       var meta = document.createElement('span'); meta.className = 'al-meta';
+      if (r.pixivUid) {
+        var uid = document.createElement('span'); uid.className = 'al-pixiv-id';
+        uid.textContent = 'UID ' + r.pixivUid; uid.title = 'Pixiv UID ' + r.pixivUid;
+        meta.appendChild(uid);
+      }
       var adultTitle = nsfwStatusTitle(r);
       var title = (r.mask & 8 ? 'Danbooru 快照作品数 ' + r.count + ' · V5 试验收录：' + (badges(r, true) || '未收录于内置试验') : 'Danbooru 快照未收录 · V5 试验收录：' + badges(r, true)) + (r.pixivUid ? ' · Pixiv UID ' + r.pixivUid : '') + (A.nsfwReady ? ' · ' + adultTitle : '');
       b.title = title;
       if (r.count) { var c = document.createElement('span'); c.className = 'al-count'; c.textContent = formatCount(r.count) + '作品'; c.title = title; meta.appendChild(c); }
-      if (r.mask & 7) { var t = document.createElement('span'); t.className = 'al-test-count'; t.textContent = String((r.mask & 1 ? 1 : 0) + (r.mask & 2 ? 1 : 0) + (r.mask & 4 ? 1 : 0)); t.title = '收录于 V5 试验：' + badges(r, true) + '（数字为收录的试验数，不是投票）'; meta.appendChild(t); }
+      if (r.mask & 7) { var t = document.createElement('span'); t.className = 'al-test-count'; t.textContent = String((r.mask & 1 ? 1 : 0) + (r.mask & 2 ? 1 : 0) + (r.mask & 4 ? 1 : 0)) + ' 项试验'; t.title = '收录于 V5 试验：' + badges(r, true) + '（数字为收录的试验数，不是投票）'; meta.appendChild(t); }
       var adult = document.createElement('span'); adult.className = 'al-nsfw-badge ' + nsfwStatus(r); adult.textContent = nsfwStatusLabel(r); adult.title = adultTitle; if (A.nsfwReady) meta.appendChild(adult);
       b.appendChild(check); b.appendChild(name); b.appendChild(meta);
       var favorite = document.createElement('button'); favorite.type = 'button'; favorite.className = 'al-favorite'; favorite.dataset.artist = r.name;
       markFavorite(favorite);
       favorite.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.75 5.57 6.15.9-4.45 4.33 1.05 6.12L12 17.03l-5.5 2.89 1.05-6.12L3.1 9.47l6.15-.9L12 3z"/></svg>';
-      li.appendChild(b); li.appendChild(favorite); frag.appendChild(li);
+      var info = document.createElement('button');
+      info.type = 'button'; info.className = 'al-identity'; info.textContent = '资料';
+      info.setAttribute('aria-label', '别名与备注 · ' + r.name);
+      info.onclick = artistInfo.bind(null, r);
+      li.append(b, favorite, info); frag.appendChild(li);
     }
     if (n) list.appendChild(frag);
     var empty = E('alNoResult'); empty.hidden = n > 0;
-    if (!n && A.nsfwFilter !== 'all') empty.innerHTML = '<b>没有符合 NSFW 筛选的画师</b>切回“全部 NSFW 状态”，或调整搜索词和作品数门槛。';
-    else if (!n) empty.innerHTML = A.filter === 'favorites' && !A.favorites.length ? '<b>收藏夹还是空的</b>点画师右侧的星标，就能把好用的画师留在这里。' : ((A.minCount || A.maxCount) ? '<b>没有符合当前条件的画师</b>可调整作品数范围、清除搜索词或切换分类。' : (A.query.trim() ? '<b>没有匹配的画师</b>试试更短的拼写；也可以用空格同时搜索名字里的多个词。' : '<b>这个分组暂时没有记录</b>选择其他分类浏览。'));
+    var peek = E('alFilterBypass');
+    peek.hidden = !hiddenMatches && !bypassFilters;
+    peek.textContent = bypassFilters ? '临时显示全部匹配 · 恢复筛选' : '当前筛选隐藏了 ' + hiddenMatches + ' 位 · 临时显示';
+    if (!n) {
+      if (activeQuery && activeQuery.hint) empty.textContent = activeQuery.hint;
+      else if (aliasStatus === 'loading' && activeQuery) empty.textContent = '正在加载离线别名…';
+      else if (A.filter === 'favorites' && !A.favorites.length) empty.innerHTML = '<b>收藏夹还是空的</b>点画师右侧的星标添加收藏。';
+      else if (hiddenMatches) empty.textContent = '临时显示不会更改你的分类、作品数或评级筛选。';
+      else if (activeQuery) empty.innerHTML = '<b>离线目录未找到匹配的画师</b>可换用标准标签、别名、@账号或作者主页。';
+      else empty.innerHTML = '<b>当前筛选没有结果</b>请调整作品数、评级或分类。';
+    }
     var nsfwLabel = ({all:'全部 NSFW 状态',main:'NSFW 为主',has:'画过 NSFW',none:'未发现 NSFW',sensitive:'仅敏感',unknown:'数据未覆盖'})[A.nsfwFilter] || '全部 NSFW 状态';
     var filters = [];
     if (A.minCount || A.maxCount) filters.push(countRangeText());
     if (A.nsfwFilter !== 'all') filters.push(nsfwLabel);
     E('alFilterSummary').textContent = filters.join(' · ') || (A.nsfwReady ? '作品数 · NSFW 状态' : '作品数');
-    E('alResultCount').textContent = '找到 ' + all.length.toLocaleString('en-US') + ' 个' + (A.query.trim() && A.pixivSummary ? ' · 名称 / Pixiv UID' : '') + ((A.minCount || A.maxCount) ? ' · 作品数 ' + countRangeText() : '') + (A.nsfwFilter !== 'all' ? ' · ' + nsfwLabel : '');
+    E('alSortMode').textContent = activeQuery ? '匹配度优先' : '作品数从高到低';
+    var status = aliasStatus === 'loading' ? ' · 别名加载中' : aliasStatus === 'missing' ? ' · 别名未载入' : '';
+    E('alResultCount').textContent = '找到 ' + all.length.toLocaleString('en-US') + ' 位' + status +
+      (bypassFilters ? ' · 已暂停筛选' : filters.length ? ' · ' + filters.join(' · ') : '');
     var more = E('alMore');
     more.hidden = all.length <= n;
     more.setAttribute('aria-expanded', A.limit > PAGE_SIZE ? 'true' : 'false');
@@ -777,7 +1057,9 @@
     for (var j = 0; j < A.weights.length; j++) if (A.weights[j].name === name) { i = j; break; }
     if (i >= 0) A.weights.splice(i, 1); else A.weights.push({name:name, weight:1});
     if (A.weights.length <= 3) A.weightsExpanded = false;
+    var top = button && button.getBoundingClientRect().top;
     persist(); renderWeights(); renderPrefix(); renderContext();
+    if (button && !window.deskTools) E('page-artists').scrollTop += button.getBoundingClientRect().top - top;
     if (button && button.nodeType === 1) markArtist(button);
     else updateArtistRows();
   }
@@ -839,7 +1121,9 @@
     E('alSave').hidden = !ok;
     E('alImportResult').hidden = !ok || !A.result || !A.result.prompt;
     E('alRestoreTrial').hidden = !ok || !A.result || !Array.isArray(A.result.weights);
-    E('alRetry').hidden = !!ok;
+    E('alRestoreParams').hidden = E('alRestoreTrial').hidden;
+    E('alRetry').hidden = !!ok || A.generating;
+    if (ok) failedImage = null;
     E('alOutputBadge').textContent = ok ? '新图已返回' : (A.generating ? '请求中' : '请求未完成');
     E('alLoadingText').textContent = '正在生成，请稍候…';
     if (A.generating) E('alLoadingArt').hidden = false;
@@ -869,6 +1153,7 @@
     }
     btn.setAttribute('aria-busy', A.generating ? 'true' : 'false');
     btn.innerHTML = A.generating ? '<span class="al-spin" aria-hidden="true" style="width:16px;height:16px;border-width:2px"></span><span>试画中</span>' : '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.3v13.4a1.15 1.15 0 0 0 1.76.97l10.3-6.7a1.15 1.15 0 0 0 0-1.94L9.76 4.33A1.15 1.15 0 0 0 8 5.3z"/></svg><span>试画 1 张</span>';
+    if (!A.generating && (!apiState()?.key || !apiState()?.baseUrl)) btn.textContent = '配置在线绘图';
     E('alStop').hidden = !A.generating;
     E('alStop').disabled = !A.generating || A.cancelReason === 'cancel';
     if (owner === 'draw' && !A.generating) { btn.title = '主绘图台正在生成，完成或中止后可试画'; }
@@ -888,34 +1173,48 @@
     if (typeof refreshApiBalance === 'function') Promise.resolve(refreshApiBalance()).then(function () { updateBalance(false); }).catch(function (e) { updateBalance(true); });
     if (manual !== false && typeof fetchApiModels === 'function') Promise.resolve(fetchApiModels()).then(syncOptions).catch(function () {});
   }
-  async function generate() {
+  var failedImage = null;
+  async function generate(retry) {
     var owner = generationOwner();
     if (owner) { toast(owner === 'artists' ? '这张画还在生成中' : '主绘图台正在生成，请稍候'); return; }
-    var prompt = fullPrompt();
+    var state = apiState(), pending = retry === true && failedImage;
+    if (!pending && (!state?.key || !state.baseUrl)) return openDrawingSetup('artists');
+    var prompt = pending ? pending.trial.prompt : fullPrompt();
     if (!prompt) { toast('请先选择画师或填写主体提示词'); E('alBody').focus(); return; }
-    var state = apiState(); if (!state || !state.key) { toast('请先在设置里保存绘图 API Key'); return; }
     if (!A.model) syncOptions();
-    var model = A.model || state.model;
-    if (!model) { toast('尚未选择绘图模型'); return; }
-    var trial = {id:newKey(), model:model, prompt:prompt, body:A.body, neg:A.neg.trim(),
-      weights:copyWeights(A.weights), w:A.w, h:A.h};
+    var model = pending ? pending.trial.model : A.model || state.model;
+    if (!model) { E('alParams').open = true; revealLabSection('alParams'); toast('请选择绘图模型'); return; }
+    var trial = pending ? pending.trial : {id:newKey(), model:model, prompt:prompt, body:A.body, neg:A.neg.trim(),
+      weights:copyWeights(A.weights), requestW:A.w, requestH:A.h, w:A.w, h:A.h};
+    failedImage = null;
     persist();
     window.COMFY_GENERATION_LOCK = 'artists';
     syncBusyUi();
     var seq = ++A.runSeq; var controller = new AbortController(); A.abort = controller; A.cancelReason = ''; A.result = null; A.saveBlobUrl = '';
-    setBusy(true); showPreview('', false); setOutputStatus('正在向 ' + apiProviderLabel() + ' 提交请求；只发送上方完整提示词一次。', '');
-    E('alOutputMeta').textContent = model + ' · ' + A.w + ' × ' + A.h;
+    setBusy(true); showPreview('', false);
+    setOutputStatus(pending ? '正在重新获取图片，不会提交生成请求。' : '正在向 ' + apiProviderLabel() + ' 提交请求…', '');
+    E('alOutputMeta').textContent = model + ' · ' + trial.w + ' × ' + trial.h;
     revealLabSection('alOutput');
     var result;
     try {
-      result = await requestOneApiImage({ model:model, prompt:prompt, neg:trial.neg, w:trial.w, h:trial.h, signal:controller.signal });
+      result = pending
+        ? await decodeApiResult(pending.extracted, controller.signal, pending.negativeOmitted)
+        : await requestOneApiImage({ model:model, prompt:prompt, neg:trial.neg, w:trial.w, h:trial.h, signal:controller.signal,
+            onStage:function (text) { if (seq === A.runSeq) setOutputStatus(text, ''); } });
+      if (result.negativeOmitted) {
+        trial.originalNeg = trial.neg; trial.neg = ''; trial.negativeOmitted = true;
+      }
     } catch (e) {
       if (seq !== A.runSeq) return;
       A.abort = null; setBusy(false);
       try { if (window.COMFY_GENERATION_LOCK === 'artists') window.COMFY_GENERATION_LOCK = null; } finally { syncBusyUi(); }
       var cancelled = e && e.kind === 'cancelled';
       setOutputStatus(cancelled ? '已中止等待。服务端可能已受理或计费；这张图没有应用到主绘图台。' : '试画失败：' + ((e && e.message) || '网络错误'), cancelled ? '' : 'error');
-      E('alOutputBadge').textContent = cancelled ? '已中止' : '失败';
+      if (e?.kind === 'image_decode' && e.extracted) failedImage = {trial:trial, extracted:e.extracted, negativeOmitted:e.negativeOmitted};
+      else if (pending && cancelled) failedImage = pending;
+      E('alRetry').hidden = false;
+      E('alRetry').textContent = failedImage ? '重新取图（不重新生成）' : '重新试画';
+      E('alOutputBadge').textContent = failedImage ? '取图失败' : cancelled ? '已中止' : '失败';
       setBusy(false);
       try { if (typeof registerApiGenerationError === 'function' && !cancelled) registerApiGenerationError(e); } finally { if (window.COMFY_GENERATION_LOCK === 'artists') window.COMFY_GENERATION_LOCK = null; syncBusyUi(); afterGenerateUi(); }
       return;
@@ -933,7 +1232,8 @@
     try { recorded = await addLabHistory(trial); }
     catch (e) { console.warn('保存试画历史失败', e); }
     if (A.result === trial) {
-      setOutputStatus(recorded ? '已保存到试验台历史。' : '未能写入试验台历史，请先保存到相册。', recorded ? 'ok' : 'error');
+      setOutputStatus((trial.negativeOmitted ? '本次未使用负向词。' : '') +
+        (recorded ? '已保存到试验台历史。' : '未能写入试验台历史，请先保存到相册。'), recorded ? 'ok' : 'error');
     }
     if (typeof setApiHealth === 'function') setApiHealth('ok', '');
     if (typeof refreshApiBalance === 'function') Promise.resolve(refreshApiBalance()).then(function () { updateBalance(false); }).catch(function () { updateBalance(true); });
@@ -985,20 +1285,30 @@
       page.scrollTop = 0;
     });
     readState();
+    E('alArtistHistory').insertAdjacentHTML('beforebegin','<button type="button" id="alCompare" class="al-show" hidden>A/B 对比</button>');
+    E('alCompare').onclick = selectPair;
+    E('alArtists').insertAdjacentHTML('beforebegin', '<button id="alFilterBypass" class="al-show" type="button" hidden></button>');
+    E('alRestoreTrial').textContent = '只恢复提示词';
+    E('alRestoreTrial').insertAdjacentHTML('afterend','<button type="button" class="al-retry" id="alRestoreParams" hidden>恢复可用参数</button>');
+    if (!window.deskTools) {
+      var quick = document.createElement('button');
+      quick.type = 'button'; quick.id = 'alQuickWeights'; quick.onclick = editWeights;
+      E('alBrowser').querySelector('.al-card-head .al-pill').after(quick);
+    }
     // Optional data packs may be unavailable in source builds. Do not leave an
     // invisible saved filter active or advertise a search index that isn't loaded.
     if (!A.nsfwReady) {
       A.nsfwFilter = 'all';
       E('alNsfwFilter').closest('.al-nsfw-filter').style.display = 'none';
     }
-    if (!A.pixivSummary) {
-      E('alSearch').placeholder = '搜索画师名';
-      E('alSearch').setAttribute('aria-label', '搜索画师名称');
-    }
     renderSummary(); fillNotes(); renderContext(); renderWeights(); renderPrefix(); renderCategories(); renderNsfwFilterOptions(); renderPostRange(); renderArtists(); renderPresets(); renderLabHistory();
     migrateArtistHistory();
     E('alPresetCategory').value = A.presetCategoryFilter;
     var search = E('alSearch');
+    E('alFilterBypass').onclick = function () {
+      bypassFilters = bypassFilters ? '' : JSON.stringify([A.query, A.filter, A.nsfwFilter, A.minCount, A.maxCount]);
+      A.limit = PAGE_SIZE; renderArtists();
+    };
     E('alArtists').addEventListener('click', function (ev) {
       var button = ev.target.closest('button[data-artist]');
       if (!button) return;
@@ -1023,11 +1333,27 @@
         A.limit = PAGE_SIZE; persist(); renderArtists();
       });
     }
-    // On Android, defer the expensive filtered rebuild and do not steal focus or reopen the IME.
-    search.addEventListener('input', function () { A.query = search.value; A.limit = PAGE_SIZE; E('alSearchClear').hidden = !A.query; clearTimeout(search._alTimer); search._alTimer = setTimeout(function () { renderArtists(); }, 180); });
-    search.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); search.blur(); clearTimeout(search._alTimer); renderArtists(); } });
+    // Do not blur or submit while the keyboard is selecting an IME candidate.
+    function updateQuery(ev) {
+      clearTimeout(search._alTimer); search._alTimer = null;
+      E('alSearchClear').hidden = !search.value;
+      if (ev.isComposing) return;
+      A.query = search.value; A.limit = PAGE_SIZE;
+      search._alTimer = setTimeout(function () { renderArtists(); }, 125);
+    }
+    search.addEventListener('input', updateQuery);
+    search.addEventListener('compositionend', updateQuery);
+    search.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229) return;
+      ev.preventDefault(); A.query = search.value; A.limit = PAGE_SIZE;
+      search.blur(); renderArtists();
+    });
     E('alSearchClear').addEventListener('click', function () { search.value = ''; A.query = ''; E('alSearchClear').hidden = true; A.limit = PAGE_SIZE; renderArtists(); });
-    E('alCtxToggle').addEventListener('click', function () { A.ctxOpen = !A.ctxOpen; persist(); renderContext(); });
+    E('alCtxToggle').addEventListener('click', function () {
+      A.ctxOpen = !A.ctxOpen;
+      persist();
+      StudioMotion.resize(E('alCtxPanel').parentElement, renderContext);
+    });
     E('alClear').addEventListener('click', function () {
       if (!A.weights.length) return;
       function finishClear(ok) {
@@ -1051,7 +1377,7 @@
     E('alGenerate').addEventListener('click', generate);
     E('alStop').addEventListener('click', stopGenerate);
     E('alSave').addEventListener('click', saveResult);
-    E('alRetry').addEventListener('click', generate);
+    E('alRetry').onclick = function () { generate(true); };
     E('alRefreshBalance').addEventListener('click', refreshLabAccount);
     E('alMore').addEventListener('click', showMoreArtists);
     E('alCollapse').addEventListener('click', collapseArtistList);
@@ -1063,12 +1389,18 @@
       if (item) applyPreset(item);
     });
     E('alImportDraw').addEventListener('click', function () { importToDraw(); });
+    if (window.deskTools?.artistTarget) {
+      E('alImportDraw').textContent = '导入快捷绘图';
+      E('alImportDraw').insertAdjacentHTML('afterend', '<button type="button" class="al-import-draft" id="alImportLocal">导入本机工作流</button>');
+      E('alImportLocal').onclick = function () { importToDraw(null, true); };
+    }
     E('alImportResult').addEventListener('click', function () { if (A.result) importToDraw(A.result); });
-    E('alRestoreTrial').addEventListener('click', restoreTrial);
+    E('alRestoreTrial').onclick = function () { restoreTrial(A.result, false); };
+    E('alRestoreParams').onclick = function () { restoreTrial(A.result, true); };
     E('alArtistHistoryCard').addEventListener('toggle', function () { if (this.open) renderLabHistory(true); });
-    E('alHistoryMore').addEventListener('click', function () { historyVisible += 12; renderLabHistory(); });
+    E('alHistoryMore').addEventListener('click', function () { historyVisible += 12; StudioMotion.resize(E('alArtistHistory'), renderLabHistory); });
     E('alHistoryLess').addEventListener('click', function () {
-      historyVisible = 3; renderLabHistory();
+      historyVisible = 3; StudioMotion.resize(E('alArtistHistory'), renderLabHistory);
       revealLabSection('alArtistHistoryCard');
     });
     E('alPresetSelect').addEventListener('change', function () {
@@ -1100,6 +1432,8 @@
   var previousAndroidBack = window.onAndroidBack;
   if (typeof previousAndroidBack === 'function') {
     window.onAndroidBack = function () {
+      var dialog = document.querySelector('.al-dialog[open]');
+      if (dialog) { dialog.close(); return; }
       if (typeof window.uiDialogIsOpen === 'function' && window.uiDialogIsOpen()) {
         if (typeof window.uiCancelDialog === 'function') window.uiCancelDialog();
         return;
@@ -1111,17 +1445,13 @@
   window.artistLabOnShow = function () {
     if (!A.ready) init();
     if (!A.ready) return;
+    loadAliases();
     syncOptions(); updateBalance(false);
     if (!A.generating) Promise.resolve(refreshLabAccount(false));
     renderContext(); renderPrefix(); renderLabHistory(true); syncBusyUi();
     syncBackToTop();
   };
   window.AL = { state:A, prefix:prefixText, prompt:fullPrompt, generate:generate, stop:stopGenerate, refresh:refreshLabAccount, toggle:toggleArtist, syncOptions:syncOptions, nsfwStatus:nsfwStatus };
-  // Draw the main editor first; initialize the offline index at idle or on first use.
-  document.addEventListener('DOMContentLoaded', function () {
-    requestAnimationFrame(function () {
-      if (window.requestIdleCallback) window.requestIdleCallback(init, {timeout:1500});
-      else setTimeout(init, 120);
-    });
-  });
+  // Initialize the catalogue only via alOpen / artistLabOnShow. Even idle
+  // callbacks can run during an animation on the drawing page.
 })();

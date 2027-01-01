@@ -9,6 +9,7 @@
       <p>打开电脑绘图台的「局域网连接」，两端连同一 Wi-Fi，或任一端开热点让另一端连接。</p>
       <label>电脑地址<input id="sl-host" type="text" inputmode="url" placeholder="局域网 IP 或 IP:端口" autocomplete="off" spellcheck="false"></label>\n      <div class="sl-row sl-scan-row"><button class="btn" id="sl-scan-host">扫描电脑</button><span id="sl-scan-info" aria-live="polite">也支持双向热点连接</span></div>
       <div id="sl-scan-results" class="sl-scan-results" aria-live="polite"></div>
+      <label>设备备注（选填）<input id="sl-phone-name" maxlength="32" placeholder="如：我的手机" autocomplete="off"></label>
       <label>配对码<input id="sl-code" type="text" maxlength="6" inputmode="numeric" placeholder="6 位数字" autocomplete="off"></label>
       <div class="sl-row"><button class="btn" id="sl-clear">清空</button><button id="sl-pair" class="btn primary">核对电脑指纹</button></div>
       <p id="sl-connect-info" aria-live="polite">可手动填写电脑「局域网连接」中显示的地址。</p>
@@ -38,6 +39,7 @@
       <span><strong id="sl-current"></strong><small id="sl-summary"></small></span>
       <b id="sl-change">更换 ›</b>
     </button>
+    <div id="sl-pending" class="card" hidden></div>
     <div id="sl-empty" class="card">
       <h2 id="sl-empty-title">使用电脑上的模型</h2>
       <p id="sl-empty-text"></p>
@@ -47,6 +49,8 @@
         <img id="sl-picture" alt="远程绘图结果">
         <div class="sl-row"><button class="btn" id="sl-prev">上一张</button><span id="sl-size"></span><button class="btn" id="sl-next">下一张</button></div>
         <div class="sl-row"><button class="btn" id="sl-dismiss">收起</button><button class="btn primary" id="sl-save">保存到相册</button></div>
+        <small id="sl-coverage" role="status"></small>
+        <div class="sl-row" id="sl-group" hidden><button class="btn" id="sl-cache-all">全部缓存</button><button class="btn" id="sl-save-all">批量存相册</button></div>
       </div>
     <div id="sl-draw" hidden>
       <div id="sl-runbar">
@@ -65,6 +69,7 @@
           <button class="btn sl-text" id="sl-write">送至在线 API</button>
         </div>
       </div>
+      <div id="sl-draft" class="sl-row" hidden><small id="sl-stamp"></small><button class="btn sl-text" id="sl-drop">清除草稿</button></div>
       <div id="sl-params"></div>
     </div>
     <details class="card" id="sl-history" hidden>
@@ -84,6 +89,7 @@
   let job = '', timer, checking = false, onlineCheck = null, controlBusy = false;
   let connectionError = '', metrics = null, metricsError = '', metricsCheck = null;
   let controls = new Map(), drafts = new Map(), list = [], shown = 0;
+  let jobVersion=0,cursor='',historySeq=0,batching=false;
   let gallery = [], idx = 0, imageData = '', imageRevision = 0;
   let discoverySerial = 0;
   const discoveryWaiters = new Map();
@@ -272,7 +278,8 @@
         title:'指纹与电脑一致吗？', confirmText:'一致，配对', cancelText:'取消'
       });
       if (!yes) { explain('已取消配对。'); return; }
-      const claim = await request('/api/claim', {code, fingerprint:id}, {host});
+      const deviceName=by('phone-name').value.trim();
+      const claim = await request('/api/claim', {code, fingerprint:id,...(deviceName?{name:deviceName}:{})}, {host});
       if (!claim.token || fingerprint(claim.fingerprint) !== id) throw Error('电脑指纹不一致，已停止连接');
       auth = { host, fingerprint:id, token:claim.token };
       by('code').value = ''; by('host').value = '';
@@ -303,6 +310,7 @@
     }
     runState();
     if (!auth) return;
+    if (gallery.length && !by('result').hidden) coverage();
     by('live').textContent = live;
     by('live').classList.toggle('sl-ok', connected && !!status.online);
     by('device').textContent = !connected && onlineCheck ? '正在连接电脑…' : connectionError ||
@@ -351,6 +359,7 @@
       connected = true; status = s;
       display(); refreshMetrics();
       if (job) poll();
+      else if (s.jobRecovery && inDraw()) pendingTasks().catch(()=>{});
       if ((reload || needsScan || !spec && !by('hint').textContent) && !busy && !uploads &&
           (inDraw() || document.body.dataset.page === 'workflows')) scan();
       else if (reload) needsScan = true;
@@ -393,7 +402,7 @@
     }
     pause();
     auth = null; status = {}; paused = false; name = ''; spec = null;
-    job = ''; remember(jobKey,''); controls.clear(); drafts.clear();
+    job = ''; remember(jobKey,''); controls.clear(); drafts.clear();show('pending',false);
     list = []; gallery = []; imageData = ''; by('picture').removeAttribute('src');
     for (const id of ['flow','main','params','list','models','loras','rescan-results','scan-results']) by(id).replaceChildren();
     by('history').open = by('manage').open = false;
@@ -415,7 +424,7 @@
     try {
       const result = await api(power?'power':'service',{action},26000);
       if (session !== epoch) return;
-      if (power) status.shutting = !!result.shutting;
+      if (power) {status.shutting = !!result.shutting;status.powerAction=result.powerAction;}
       else if (typeof result.online === 'boolean') {
         if (result.online !== status.online) needsScan = true;
         status = {...status,...result};
@@ -434,22 +443,39 @@
     lora_name:'LoRA 模型', lora:'LoRA 模型', on:'启用'
   };
   const fieldTitle = f => fieldNames[f.role === 'lora' ? f.name.split('.').pop() : f.role] || f.name;
+  const draftId=()=>['remote',auth.fingerprint,name];
+  function draftNote(message='') {
+    show('draft',!!message); by('stamp').textContent=message;
+  }
+  function saveDraft() {
+    if (auth && spec && name) draftNote(StudioDrafts.saveFlow(draftId(),spec.fields,Object.fromEntries(drafts.get(name)||[])));
+  }
+  bind('drop',async()=>{
+    const old=spec;
+    if (!old || !await uiConfirm('将恢复当前工作流的默认参数和提示词。',{title:'清除草稿？',confirmText:'清除',danger:true}) || old!==spec) return;
+    const message=StudioDrafts.write(draftId(),{});
+    if (message) return notify(message);
+    drafts.delete(name); remember(modelKey(),''); draftNote(); renderFields(); runState();
+  });
   const mark = (id, value) => {
     if (!drafts.has(name)) drafts.set(name, new Map());
+    if (drafts.get(name).get(id)===value) return;
     drafts.get(name).set(id,value);
+    saveDraft();
   };
   const first = role => controls.get(spec?.fields.find(f => f.role === role)?.id);
   function setField(ctrl, value) {
     if (!ctrl) return;
     ctrl.input.value = value; ctrl.input.dispatchEvent(new Event('input',{bubbles:true}));
   }
-  async function scan() {
+  async function scan(force=false) {
     if (!connected || busy || uploads) return;
     needsScan = false;
     const rev = ++revision;
     busy = true; runState(); by('hint').textContent = '正在扫描电脑工作流…';
     try {
-      const {flows} = await api('flows');
+      const {flows,metadataWarning} = await api(force?'flows?refresh=1':'flows',undefined,55000);
+      if (force && metadataWarning) notify(metadataWarning);
       if (rev !== revision) return;
       by('flow').replaceChildren(...flows.map(n => new Option(n,n)));
       const preferred = name || load('sl_flow_' + auth.fingerprint);
@@ -469,19 +495,27 @@
     } catch (e) { if (rev === revision) { by('hint').textContent = e.message; spec = null; renderFields(); } }
     finally { if (rev === revision) { busy = false; runState(); } }
   }
-  bind('reload', scan);
+  bind('reload', ()=>scan(true));
   by('flow').onchange = () => selectFlow(by('flow').value);
   async function selectFlow(next) {
     const rev = ++revision;
-    busy = true; spec = null; name = next;
+    busy = true; spec = null; name = next; draftNote();
     renderFields(); runState(); by('hint').textContent = '正在读取节点和模型…';
     try {
       const schema = await api('flow?name='+encodeURIComponent(next), undefined,55000);
       if (rev !== revision) return;
       spec = schema;
+      const saved=StudioDrafts.flow(draftId(),spec.fields);
+      if (!drafts.has(name)) drafts.set(name,new Map(Object.entries(saved.values)));
+      draftNote(saved.stamp);
       remember('sl_flow_'+auth.fingerprint,name);
       renderFields();
       const notes = [...(spec.warnings || [])];
+      if (schema.metadataWarning) notes.unshift(schema.metadataWarning);
+      if (saved.skipped.length) {
+        const msg='工作流已变化，请核对：'+[...new Set(saved.skipped)].join('、');
+        notes.unshift(msg); notify(msg);
+      }
       if (spec.missing?.length) notes.unshift('电脑缺少节点：'+spec.missing.join('、'));
       by('hint').textContent = notes.length ? notes.join('\n') :
         spec.fields.length+' 项参数 · '+spec.fields.filter(f=>f.role==='lora').length+' 项 LoRA 设置';
@@ -616,12 +650,12 @@
     })) return;
     if (p !== first('positive')) return;
     if (fromApi) {
-      setField(p,src.value); if (n) setField(n,neg.value);
+      setField(p,src.value); if (n && neg.value.trim()) setField(n,neg.value);
       notify('已带入在线 API 提示词');
     } else {
       setBackend('api');
       if (!isApiMode()) return;
-      setField({input:src},p.input.value); if (n) setField({input:neg},n.input.value);
+      setField({input:src},p.input.value); if (n?.input.value.trim()) setField({input:neg},n.input.value);
       updateCounts(); revealDrawEditor();
     }
   }
@@ -715,8 +749,9 @@
     try {
       if (job) {
         const id = job;
-        await api('cancel',{id},25000);
-        if (job === id) poll();
+        ++jobVersion; by('progress-text').textContent='取消中…';
+        try { await api('cancel',{id},25000); }
+        finally { ++jobVersion; if (job === id) poll(); }
       } else {
         const values = buildValues();
         rememberModels();
@@ -732,10 +767,10 @@
   async function poll() {
     if (!job || !connected || checking) return;
     clearTimeout(timer); checking=true;
-    const id = job, session = epoch;
+    const id = job, session = epoch, version=jobVersion;
     try {
       const entry = await api('job?id='+encodeURIComponent(id));
-      if (job!==id || session!==epoch) return;
+      if (job!==id || session!==epoch || version!==jobVersion || issuing) return;
       if (['done','cancelled','error'].includes(entry.state)) {
         job=''; remember(jobKey,''); show('progress',false);
         if (entry.state==='done') {
@@ -744,16 +779,17 @@
             if (inDraw() && !document.hidden) jump();
             notify('远程绘图完成');
           } else notify('任务结束，未找到输出图片');
-        } else notify(entry.error || (entry.state==='error'?'电脑生成失败':'任务已取消'));
+        } else if (entry.recoverable) { notify(entry.error || '暂时无法跟踪，请重新关联'); pendingTasks().catch(()=>{}); }
+        else notify(entry.error || (entry.state==='error'?'电脑生成失败':'任务已取消'));
         refresh();
       } else {
         const p = Number(entry.progress || 0);
         show('progress',true);
         if (p>0) by('progress').value = p; else by('progress').removeAttribute('value');
-        by('progress-text').textContent = entry.state==='queued' ? '等待执行' : p ? '生成中 · '+Math.floor(100*p)+'%' : '正在生成…';
+        by('progress-text').textContent = entry.state==='cancelling'?'取消中…':entry.state==='queued' ? '等待执行' : p ? '生成中 · '+Math.floor(100*p)+'%' : '正在生成…';
       }
     } catch(e) {
-      if (session!==epoch) return;
+      if (session!==epoch || version!==jobVersion) return;
       if (!job) notify('读取结果失败，可从「电脑作品」重试：'+e.message);
       else if (/没有找到此任务|无效任务编号/.test(e.message)) {
         job=''; remember(jobKey,''); show('progress',false); notify(e.message);
@@ -763,11 +799,35 @@
       if (job && connected && !document.hidden) timer=setTimeout(poll,1350);
     }
   }
-  async function history() {
+  async function pendingTasks() {
+    const session=epoch, {items=[]}=await api('jobs');
+    if (job || issuing || epoch!==session) return;
+    show('pending',!!items.length);
+    by('pending').replaceChildren(...items.map(j=>{
+      const row=el('div',null,'sl-row'),b=el('button',j.recoverable?'重新跟踪':'查看进度','btn');
+      row.append(el('small',j.name+' · '+(j.error||'未完成')),b);
+      b.onclick=async()=>{
+        if (job || issuing || epoch!==session) return;
+        issuing=true;runState();
+        try {
+          if (j.recoverable) await api('recover',{id:j.id});
+          if (epoch!==session) return;
+          job=j.id; remember(jobKey,job);show('pending',false);poll();
+        } catch(e) { notify(e.message); }
+        finally { issuing=false;runState(); }
+      };
+      return row;
+    }));
+  }
+  async function history(append=false) {
     if (!connected) return;
     by('update').disabled=true;
     try {
-      const data=await api('history',undefined,30000);
+      const request=++historySeq;
+      const data=await api('history?limit=15&summary=1'+(append?'&cursor='+encodeURIComponent(cursor):''),undefined,30000);
+      if (request!==historySeq) return;
+      cursor=data.nextCursor || '';
+      if (append) { list.push(...(data.items||[])); more();return; }
       list=data.items || []; shown=0;
       by('list').replaceChildren();
       if (!list.length) by('list').textContent='还没有远程作品';
@@ -786,75 +846,163 @@
         if (busy || uploads || job || issuing) { notify('请先等待当前任务结束'); return; }
         if (!Array.from(by('flow').options).some(o=>o.value===entry.name)) { notify('请先重新扫描电脑工作流'); return; }
         if (!await uiConfirm('会替换此工作流在手机上编辑的参数。',{title:'复用这次的参数？', confirmText:'复用'})) return;
-        drafts.set(entry.name,new Map(Object.entries(entry.values || {})));
+        const detail=entry.values?entry:await api('job?id='+encodeURIComponent(entry.id));
+        drafts.set(entry.name,new Map(Object.entries(detail.values || {})));
         by('flow').value=entry.name; await selectFlow(entry.name);
+        if (spec) saveDraft();
         by('history').open = false; show('result',false); if (inDraw()) jump();
       };
       row.append(open,reuse); by('list').append(row); shown++;
     }
-    show('more',shown<list.length);
+    show('more',shown<list.length || !!cursor);
   }
-  bind('update',history); bind('more',more);
-  async function displayJob(entry, fresh) {
-    gallery = entry.images.map(img=>({img,entry,fresh}));
+  bind('update',history); bind('more',()=>shown<list.length?more():history(true));
+  const filenameOf=img=>'Studio_'+img.url.split('/').pop();
+  function localImage(filename) {
+    try { return window.AndroidBridge?.getCachedImageUrl?.(filename) || ''; } catch { return ''; }
+  }
+  function historyItem(filename) {
+    return S.history.find(it=>it.filename===filename);
+  }
+  function coverage() {
+    const counts=gallery.reduce((a,{img})=>{
+      const key=filenameOf(img);
+      if (localImage(key)) a.cached++;
+      if (historyItem(key)?.albumSaved) a.saved++;
+      return a;
+    },{cached:0,saved:0});
+    by('coverage').textContent='电脑 '+gallery.length+' 张 · 手机缓存 '+counts.cached+' · 已存相册 '+counts.saved+
+      (!connected?' · 离线，缺图需重连':'');
+    show('group',gallery.length>1);
+    by('cache-all').disabled=batching || counts.cached===gallery.length;
+    by('save-all').disabled=batching || counts.saved===gallery.length;
+  }
+  async function displayJob(entry) {
+    const session=epoch, seq=++imageRevision;
+    if (!entry.values && entry.id) entry=await api('job?id='+encodeURIComponent(entry.id));
+    if (session!==epoch || seq!==imageRevision) return;
+    gallery = entry.images.map(img=>({img,entry}));
     await displayImage(0);
   }
-
+  async function readImage(row) {
+    const {img}=row, filename=filenameOf(img),session=epoch;
+    if (!/^\/output\/[A-Za-z0-9_-]+\.(png|jpe?g|webp)$/i.test(img.url)) throw Error('无效的输出图片路径');
+    const local=localImage(filename);
+    let data=local || getApiMemoryImage(filename);
+    if (!data) {
+      if (!connected) throw Error('此图尚未缓存，请重新连接电脑');
+      data=await dataUrl(await request(img.url,undefined,auth,65000));
+      if (!/^data:image\/(png|jpeg|webp);base64,/.test(data)) throw Error('图片格式不受支持');
+    }
+    const probe=new Image();
+    await new Promise((resolve,reject)=>{
+      probe.onload=resolve;probe.onerror=()=>reject(Error('图片解码失败，请重新取回'));
+      probe.src=data;
+    });
+    if (session!==epoch) throw Error('连接已切换');
+    return {filename,data,w:probe.naturalWidth,h:probe.naturalHeight,local:!!local};
+  }
+  function cacheResult(row,result) {
+    const {filename,data,w,h,local}=result,{entry}=row;
+    let item=historyItem(filename);
+    if (local && item?.cached && item.studioJob) return;
+    const cached=local || cacheHistoryImage(filename,data,true);
+    if (!cached) rememberApiMemoryImage(filename,data);
+    else if (getApiMemoryImage(filename)) {
+      delete API_STATE.ephemeral[filename];
+      API_STATE.ephemeralOrder=API_STATE.ephemeralOrder.filter(k=>k!==filename);
+    }
+    if (!item) {
+      const meta=role=>{
+        const f=entry.name===name && spec?.fields.find(field=>field.role===role);
+        return f ? entry.values?.[f.id] ?? f.value : null;
+      };
+      const prompt=meta('positive');
+      item={filename,w,h,ts:entry.time||Date.now(),backend:'studio',model:entry.name,studioSource:auth?.fingerprint,
+        seed:Number(meta('seed'))||0,studioJob:entry.id,groupSize:entry.images.length,
+        prompt:prompt==null?null:{pos:prompt,neg:meta('negative')||'',backend:'studio',w,h}};
+      S.history.unshift(item);
+    }
+    Object.assign(item,{cached,studioJob:entry.id,studioSource:auth?.fingerprint,groupSize:entry.images.length});
+    if (!persistHistory()) notify('手机历史保存失败，仍可在电脑作品中查看');
+  }
   async function displayImage(index) {
     if (index<0 || index>=gallery.length) return;
-    if (!connected) throw Error('请先重新连接电脑');
-    const {img,entry,fresh} = gallery[index];
-    const seq = ++imageRevision;
-    if (!/^\/output\/[A-Za-z0-9_-]+\.(png|jpe?g|webp)$/i.test(img.url)) throw Error('无效的输出图片路径');
-    const filename='Studio_'+img.url.split('/').pop();
-    idx=index; show('result',true);
-    show('prev',gallery.length>1); show('next',gallery.length>1);
-    by('size').textContent = '正在读取…';
-    const picture = by('picture');
-    imageData=''; picture.removeAttribute('src'); by('save').disabled=true;
-    by('prev').disabled = !index; by('next').disabled = index+1 >= gallery.length;
+    const row=gallery[index],seq=++imageRevision;
+    idx=index;show('result',true);coverage();
+    show('prev',gallery.length>1);show('next',gallery.length>1);
+    by('size').textContent='正在读取…';
+    const picture=by('picture');
+    imageData='';picture.removeAttribute('src');by('save').disabled=true;
+    by('prev').disabled=!index;by('next').disabled=index+1>=gallery.length;
     try {
-      const blob = await request(img.url,undefined,auth,65000);
-      const data = await dataUrl(blob);
+      const result=await readImage(row);
       if (seq!==imageRevision) return;
-      if (!/^data:image\/(png|jpeg|webp);base64,/.test(data)) throw Error('图片格式不受支持');
-      imageData = data;
-      picture.onload=()=>{
-        if (seq!==imageRevision) return;
-        const w=picture.naturalWidth, h=picture.naturalHeight;
-        by('size').textContent=(gallery.length>1 ? (idx+1)+' / '+gallery.length+' · ' : '') +w+' × '+h;
-        by('save').disabled=false;
-        if (!fresh || S.history.some(it=>it.filename===filename)) return;
-        const cached = cacheHistoryImage(filename,data);
-        if (!cached) rememberApiMemoryImage(filename,data);
-        const meta = role => {
-          const f = entry.name === name && spec?.fields.find(field=>field.role===role);
-          return f ? entry.values?.[f.id] ?? f.value : null;
-        };
-        const prompt = meta('positive');
-        S.history.unshift({filename,w,h,ts:entry.time || Date.now(),backend:'studio',model:entry.name,
-          seed:Number(meta('seed')) || 0,cached,
-          prompt:prompt==null?null:{pos:prompt,neg:meta('negative')||'',backend:'studio',w,h}});
-        if (!persistHistory()) notify('本机历史保存失败，仍可在电脑作品中查看');
-      };
-      picture.onerror=()=>{by('size').textContent='图片解码失败';};
-      picture.src=data;
+      const {data,w,h}=result;
+      picture.src=data;imageData=result;
+      by('size').textContent=(gallery.length>1?(idx+1)+' / '+gallery.length+' · ':'')+w+' × '+h;
+      by('save').disabled=batching;
+      cacheResult(row,result);coverage();
     } catch(e) {
       if (seq===imageRevision) by('size').textContent='读取失败';
       throw e;
     }
   }
-  bind('prev',()=>displayImage(idx-1)); bind('next',()=>displayImage(idx+1));
-  bind('dismiss',()=>show('result',false));
-  bind('save',()=>{
-    if (!imageData) return;
-    const file='Studio_'+Date.now()+'.'+(imageData.startsWith('data:image/jpeg')?'jpg':imageData.startsWith('data:image/webp')?'webp':'png');
-    const p=by('picture');
-    if (window.AndroidBridge?.saveImage) {
-      window.AndroidBridge.saveImage(imageData,file,0,p.naturalWidth,p.naturalHeight);
-    } else {
-      const a=el('a'); a.href=imageData; a.download=file; a.click();
+  const callbacks=new Map(), previousSave=window.onSaveResult;
+  window.onSaveResult=(ok,msg,file)=>{
+    const cb=callbacks.get(file);
+    if (cb) {callbacks.delete(file);cb(ok,msg);}
+    else previousSave?.(ok,msg,file);
+  };
+  function saveResult({filename,data,w,h}) {
+    const file='Studio_'+Date.now()+'_'+filename.slice(-16);
+    if (!window.AndroidBridge?.saveImage) {
+      const a=el('a');a.href=data;a.download=file;a.click();
+      return Promise.resolve();
     }
+    return new Promise((resolve,reject)=>{
+      const timeout=setTimeout(()=>{callbacks.delete(file);reject(Error('未确认保存结果，请检查相册'));},60000);
+      callbacks.set(file,(ok,msg)=>{
+        clearTimeout(timeout);
+        if (!ok) {reject(Error(msg||'保存失败'));return;}
+        const item=historyItem(filename);
+        if (item) {item.albumSaved=true;persistHistory();}
+        coverage();resolve();
+      });
+      try { window.AndroidBridge.saveImage(data,file,0,w,h); }
+      catch(e) { clearTimeout(timeout);callbacks.delete(file);reject(e); }
+    });
+  }
+  async function batch(save) {
+    if (batching) return;
+    const group=gallery,session=epoch;
+    if (save && !await uiConfirm('只保存尚未确认存入相册的图片。',{title:'批量保存到相册？',confirmText:'保存'})) return;
+    if (session!==epoch || group!==gallery || batching) return;
+    batching=true;coverage();by('save').disabled=true;
+    let errors=0;
+    try {
+      for (const row of group) {
+        if (session!==epoch || group!==gallery) break;
+        const key=filenameOf(row.img);
+        if (save?historyItem(key)?.albumSaved:localImage(key)) continue;
+        try {
+          const result=await readImage(row);
+          if (session!==epoch || group!==gallery) break;
+          cacheResult(row,result);coverage();
+          if (save) await saveResult(result);
+          else if (!historyItem(key)?.cached) {notify('缓存空间不足，已暂停。可直接保存到相册。');break;}
+        } catch(e) { errors++; if (!connected || /未确认/.test(e.message)) break; }
+      }
+      if (errors) notify('部分图片未完成，可再次补存');
+    } finally {batching=false;by('save').disabled=!imageData;coverage();}
+  }
+  bind('prev',()=>displayImage(idx-1));bind('next',()=>displayImage(idx+1));
+  bind('dismiss',()=>show('result',false));
+  bind('cache-all',()=>batch(false));bind('save-all',()=>batch(true));
+  bind('save',async()=>{
+    if (!imageData || batching) return;
+    by('save').disabled=true;
+    try {await saveResult(imageData);} finally {by('save').disabled=!imageData || batching;}
   });
   for (const button of document.querySelectorAll('[data-pc-page]')) {
     button.onclick = () => {
@@ -864,6 +1012,15 @@
     };
   }
   const StudioLink = window.StudioLink = {
+    async fetchGroup(item) {
+      if (!connected || !auth || item.studioSource!==auth.fingerprint) return notify('请先连上当时出图的电脑');
+      try {
+        const result=await api('job?id='+encodeURIComponent(item.studioJob));
+        if (!result.images?.length) return notify('电脑未找到这组图片');
+        this.goDraw();
+        if (inDraw()) { await displayJob(result);jump(); }
+      } catch(e) {notify(e.message);}
+    },
     open() { showPage('workflows'); jump(); },
     manage() { this.open(); if (auth) by('manage').open = true; },
     goDraw() { setBackend('studio'); if (S.backend==='studio') { showPage('draw'); jump(); } },

@@ -1,4 +1,5 @@
-本公开版只包含第 1、2 项数据。下列第 3、4 项仅说明可选数据格式的来源和完整版本的处理方式，本版未附相应的实际索引。
+本版包含第 1、2、5 项数据。第 3、4 项仅记录可选旧数据来源，不附旧索引。
+
 
 ComfyDraw — 画师试验台内置数据说明
 ========================================
@@ -21,7 +22,7 @@ ComfyDraw — 画师试验台内置数据说明
    许可证：Creative Commons Attribution 4.0 International (CC BY 4.0)
    使用部分：danbooru-artists-2026-12-25.csv 的画师标签名称、作品数（快照）。
    原始 CSV：49,871 个唯一 artist 标签，作品数下限 51。
-   本应用仅内嵌去掉韩文说明后的名称、作品数和上述试验的收录标记；未修改来源原始文件。
+   主目录仅内嵌名称、作品数和上述试验的收录标记。另从同一来源的韩语词表提取部分署名，见第 5 项。
    Hugging Face 页面：https://huggingface.co/datasets/mengod-hf/danbooru-tags-kr
 
 3. Danbooru 作品评级汇总（NSFW 筛选）
@@ -36,9 +37,20 @@ ComfyDraw — 画师试验台内置数据说明
 Danbooru 的官方类别是统一的 artist；“V5 约束 / 宽松 / 男性向宽松”是来源画廊名，不能据此推断每位画师适合哪种风格或权重。
 
 
-4. Pixiv UID
+4. 旧版 Pixiv UID（未附此索引）
    来源：Danbooru 公开数据库快照（2026-12-01），artists.json.gz 与 artist_urls.json.gz。
    数据页：https://huggingface.co/datasets/Enferlain/danbooru-database-2026
    匹配规则：按 Danbooru 的规范画师标签名和 artist_id 关联；仅提取有效的 pixiv.net 用户主页 /users/{数字} 与旧版 member.php?id={数字}。不使用相似名字猜 UID；同一标签关联到多个 UID 的记录跳过。
    结果：50,693 个目录标签中，40,374 个有唯一、明确的 Pixiv UID；2,594 个多 UID 歧义标签未填 UID，其余没有唯一的有效直接链接。目录只内嵌用于搜索的标签名与 UID，不附带完整数据库或主页地址。公开链接快照可能过时，UID 不代表本站验证过账号当前状态。
    该快照页面未声明可再分发许可；此处记录来源与提取规则，不为该数据主张额外许可证。
+
+5. 画师多语言别名与平台账号（artist-alias-data.js）
+   别名和账号：supercatdoing / booru_artists_merged，2024-12，CC0 1.0。
+   https://huggingface.co/datasets/supercatdoing/booru_artists_merged
+   https://creativecommons.org/publicdomain/zero/1.0/
+   取自 data/train-00000-of-00001.parquet，仅按标准名与现有目录精确关联未删除条目。
+   从 other_names 和公开主页路径提取别名、账号和用户编号；不收录完整网址、邮箱、介绍或作品。
+   仅在画师与 Pixiv UID 能唯一对应时附上编号。账号和署名仅供离线检索，可能已改名或过期。
+   补充署名：第 2 项 mengod-hf / danbooru-tags-kr，CC BY 4.0，来源与许可链接见第 2、1 项。
+   从 danbooru-tags-artists-kr-2026-12-25.csv 的署名与关键词中筛选重复出现的名字并去重。
+   以上整理不代表原作者背书。简繁、假名和全半角折叠只用于匹配，选取画师时使用原标准标签。

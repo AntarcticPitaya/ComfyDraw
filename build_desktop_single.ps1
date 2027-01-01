@@ -6,6 +6,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot 'InkDesk'
+& $Python (Join-Path $PSScriptRoot 'tools/shared_assets.py')
+if ($LASTEXITCODE -ne 0) { throw 'Shared resource check failed.' }
 $separator = [System.IO.Path]::PathSeparator
 $icon = Join-Path $root 'studio.ico'
 $arguments = @(
@@ -25,10 +27,10 @@ $arguments = @(
 $resources = @{
     'ui' = @('index.html', 'desk.css', 'desk.js', 'mark.png')
     'tools' = @(
-        'index.html', 'studio.css', 'desk-host.css', 'desk-creative.css', 'desk-chat.css',
-        'desk-dialogs.css', 'dialog.js', 'cselect.js', 'tags.js', 'wf.js', 'local_workflows.js',
+        'index.html', 'motion.css', 'motion.js', 'studio.css', 'nai-studio.css', 'desk-host.css', 'desk-creative.css', 'desk-chat.css',
+        'desk-dialogs.css', 'dialog.js', 'cselect.js', 'tags.js', 'nai-tags.js', 'nai-studio.js', 'drafts.js', 'creative-backup.js', 'wf.js', 'local_workflows.js',
         'desk-media.js', 'api.js', 'artist-data.js', 'artist-nsfw-data.js', 'artist-pixiv-uid-data.js',
-        'artist-lab.js', 'skill-library.js', 'llm-panel.js', 'worldbooks.js',
+        'artist-alias-data.js', 'artist-search.js', 'artist-lab.js', 'skill-library.js', 'llm-panel.js', 'worldbooks.js',
         'app.js', 'desk-host.js', 'desk-chat.js', 'ARTIST-DATA-NOTICE.txt', 'NAI5-SKILLS-LICENSE.txt',
         'NAI5-SKILLS-NOTICE.txt', 'NAI-STYLE-CRAFT-LICENSE.txt', 'NAI-STYLE-CRAFT-NOTICE.txt'
     )

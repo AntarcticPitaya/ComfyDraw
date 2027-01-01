@@ -292,7 +292,7 @@ dialog::backdrop{background:#1c23374a;backdrop-filter:blur(7px)}
 @media(max-width:760px){.native-head{align-items:flex-start;flex-direction:column;gap:8px;padding:12px 14px}.native-actions{width:100%;justify-content:space-between;gap:6px}.native-state{max-width:48vw}.offline-card{padding:26px 20px}}
 @media(max-height:720px){nav{gap:2px;padding:7px 0}nav button{min-height:50px}}
 @media(prefers-reduced-motion:no-preference){
-  #flows,details[open]>.fields{animation:unfold .19s cubic-bezier(.18,.78,.24,1)}
+  #flows{animation:unfold .19s cubic-bezier(.18,.78,.24,1)}
   @keyframes unfold{from{opacity:.25;transform:translateY(-5px)}}
   nav button.active .ico{animation:select-tool .32s cubic-bezier(.2,.8,.26,1)}
   @keyframes select-tool{0%{transform:scale(.92) rotate(-6deg)}55%{transform:scale(1.11) rotate(2deg)}100%{transform:none}}
@@ -376,3 +376,28 @@ dialog::backdrop{background:#1c23374a;backdrop-filter:blur(7px)}
 :root[data-theme="dark"] .landscape path[fill="#a99fec"]{fill:#396569}
 :root[data-theme="dark"] .landscape path[fill="#453998"]{fill:#122e38}
 :root[data-theme="dark"] .landscape path[stroke]{stroke:#91b9b8}
+
+#transfer .sheet{padding:18px 22px;overflow:auto}
+#transfer .prompt-map {margin:10px 0;overflow-wrap:anywhere}
+#transfer p{margin:3px 0;white-space:pre-wrap;max-height:110px;overflow:auto}
+#transferPreview{padding:2px 12px;background:var(--tint);border-radius:12px;margin:12px 0}
+#transferNote{white-space:pre-wrap;margin-bottom:14px}
+#transferSelect{display:block;margin-top:6px;border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:8px;padding:8px;width:100%}
+
+#devices .row,#pendingJobs .row{border-top:1px solid var(--line);padding:9px 0;overflow-wrap:anywhere}
+#devices button,#pendingJobs button{flex-shrink:0}
+#deviceHelp{margin:8px 0 12px}
+#devices .row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;border-bottom:0}
+#devices .row small{margin:0}
+#devices[inert]{opacity:.65}
+.phone-rights{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.phone-permission{justify-content:space-between;white-space:normal;min-width:0;text-align:left;gap:5px;
+  background:var(--paper);border:1px solid var(--line);font-size:13px;min-height:36px}
+.phone-permission span:last-child{font-size:12px;color:var(--muted);text-align:right}
+.phone-permission[aria-pressed=true]{background:var(--ground)}
+.phone-permission.effective{background:var(--tint);border-color:var(--accent)}
+.phone-permission.effective span:last-child{color:var(--accent);font-weight:600}
+#devices .phone-permission:hover:not(:disabled){background:var(--tint);border-color:var(--accent)}
+#pendingJobs{background:var(--tint);border-radius:10px;padding:0 10px;margin-bottom:10px}
+#localDraft{font-size:12px;margin-bottom:6px}
+#askText {overflow-wrap:anywhere}

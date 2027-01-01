@@ -1,0 +1,52 @@
+.al-selection,#alWeights {display:flow-root}
+/* Use the same resting sizes before the saved preference is read. Otherwise
+   enabling transitions on startup can interrupt the first real expansion. */
+@supports (interpolate-size:allow-keywords) and selector(details::details-content) {
+  details:not([open])::details-content {block-size:0;opacity:0;pointer-events:none;interactivity:inert}
+}
+@media (prefers-reduced-motion:no-preference) {
+  body.page-motion-enabled {
+    --fold-ease:cubic-bezier(.22,.74,.24,1);
+    --fold-time:230ms;
+  }
+  @supports (interpolate-size:allow-keywords) and selector(details::details-content) {
+    /* Hidden controls are inert during the exit transition. */
+    .page-motion-enabled :is(#tagPresets,#apiImg2ImgBody) {
+      interpolate-size:allow-keywords;
+      overflow:clip;
+      block-size:auto;
+      transition:block-size var(--fold-time) var(--fold-ease),opacity 185ms ease,
+                 margin-top var(--fold-time) var(--fold-ease),display var(--fold-time) allow-discrete;
+    }
+    .page-motion-enabled :is(#tagPresets[hidden],.off #apiImg2ImgBody) {
+      opacity:0;
+      block-size:0;
+      margin-top:0;
+      transition-duration:185ms;
+    }
+    @starting-style {
+      .page-motion-enabled :is(#tagPresets,#apiImg2ImgBody) {
+        opacity:0;
+        block-size:0;
+        margin-top:0;
+      }
+    }
+    .page-motion-enabled details::details-content {
+      interpolate-size:allow-keywords;
+      overflow:clip;
+      transition:block-size 185ms var(--fold-ease),opacity 155ms ease,
+                 content-visibility 185ms allow-discrete;
+    }
+    .page-motion-enabled details[open]::details-content {
+      transition-duration:var(--fold-time),185ms,var(--fold-time);
+    }
+  }
+  .page-motion-enabled :is(.studio-fold,.al-preset-box,.al-lab-history,.al-preview)>summary::after,
+  .page-motion-enabled .tag-presets-btn::after,
+  .page-motion-enabled :is(.al-ctx .al-chev,.llm-header-toggle svg,.advanced-fold summary svg) {
+    transition:transform 205ms var(--fold-ease),margin-top 205ms var(--fold-ease);
+  }
+  .page-motion-enabled .al-preview[open]>summary::after {content:'⌄';transform:rotate(180deg)}
+}
+body:not(.page-motion-enabled) :is(summary,summary svg,.al-ctx .al-chev,.llm-header-toggle svg,.nav-item,.nav-item .ico),
+body:not(.page-motion-enabled) :is(summary,.tag-presets-btn)::after {transition:none!important}

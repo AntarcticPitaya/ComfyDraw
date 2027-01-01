@@ -11,6 +11,9 @@
 </script>
 <link rel="icon" href="/mark.png">
 <link rel="stylesheet" href="/desk.css">
+<link rel="stylesheet" href="/tools/motion.css">
+<script defer src="/tools/motion.js"></script>
+<script defer src="/tools/drafts.js"></script>
 <script defer src="/desk.js"></script>
 </head>
 <body>
@@ -62,7 +65,7 @@
           </svg>
           <h2 id="welcome">准备画布</h2>
           <p id="hint">正在读取工作流…</p>
-          <button id="cta" class="soft accent" hidden></button>
+          <div><button id="cta" class="soft accent" hidden></button> <button class="soft" data-page="draw" id="quickStart">在线快捷绘图</button></div>
         </div>
         <div id="viewer" hidden><img draggable="false" id="result" alt="生成结果"></div>
         <div class="float-tools" id="zoom" hidden>
@@ -95,6 +98,7 @@
         </div>
       </div>
       <div id="editor">
+        <div id="pendingJobs" hidden></div><div id="localDraft" class="row" hidden><small id="draftStamp"></small><button id="dropDraft" class="ghost">清除草稿</button></div>
         <div id="notice" role="status"></div><div id="params"></div>
       </div>
       <div id="actions">
@@ -144,6 +148,26 @@
     </div>
   </div>
 </main>
+<dialog id="transfer" aria-labelledby="transferTitle">
+  <div class="dialog-title"><h2 id="transferTitle">发送完整提示词</h2></div>
+  <div class="sheet">
+    <strong id="transferFlow"></strong>
+    <div id="transferSource"></div>
+    <label id="transferMode">正向映射<select id="transferSelect">
+      <option value="merge">合并为一个正向框（逗号分隔）</option>
+      <option value="split">按节点顺序分别填入</option>
+    </select></label>
+    <div id="transferPreview"></div>
+    <small id="transferNote" role="status"></small>
+    <div class="native-actions"><button id="transferBack" class="soft" autofocus>取消</button><button id="transferApply" class="primary">确认填入</button></div>
+  </div>
+</dialog>
+<dialog id="ask" aria-labelledby="askTitle">
+  <div class="dialog-title"><h2 id="askTitle"></h2></div>
+  <form method="dialog" class="sheet"><p id="askText"></p>
+    <div class="native-actions"><button class="soft" value="no" autofocus>取消</button><button class="soft danger" id="askYes" value="yes"></button></div>
+  </form>
+</dialog>
 <dialog id="switchPort" aria-labelledby="switchPortTitle">
   <div class="dialog-title"><h2 id="switchPortTitle">切换 ComfyUI 服务？</h2></div>
   <form method="dialog" class="sheet">
@@ -164,7 +188,7 @@
     <small id="owner"></small>
     <form id="config">
       <div class="line"><h3>ComfyUI 安装位置</h3><button type="button" id="scan" class="ghost push" data-icon="search">扫描本机</button></div>
-      <div id="installs"></div>
+      <small>已有运行中的 ComfyUI？只需填写端口。由绘图台启动时才需要根目录和解释器。</small><div id="installs"></div>
       <label>ComfyUI 根目录<input name="root" placeholder="包含 main.py 的文件夹"></label>
       <label>Python 解释器<input name="python" placeholder="虚拟环境或便携版的 python.exe"></label>
       <label>端口<input name="port" required type="number" min="1024" max="65535" step="1"></label>
@@ -191,13 +215,15 @@
         <small>同一 Wi-Fi：两台设备连接同一个路由器后扫描。</small>
         <small>扫描仍无结果时，请允许本程序通过 Windows 防火墙的专用网络，或使用上面的地址手动连接。</small>
       </div>
+      <div class="row"><div><b>服务总开关</b><small>远程启停 ComfyUI、卸载模型。只能停止由本程序启动的服务。</small></div><input type="checkbox" role="switch" id="control" aria-label="允许远程启停 ComfyUI"></div>
+      <div class="row"><div><b>电源总开关</b><small>远程关机、重启和取消电源计划。</small></div><input type="checkbox" role="switch" id="power" aria-label="允许远程关机和重启"></div>
       <div class="row"><b id="paired"></b><button id="revoke" class="ghost danger">解除所有配对</button></div>
-      <div class="row"><div><b>允许远程启停 ComfyUI</b><small>允许卸载 ComfyUI 模型以释放显存；只能停止由本程序启动的服务。</small></div><input type="checkbox" role="switch" id="control" aria-label="允许远程启停 ComfyUI"></div>
-      <div class="row"><div><b>允许远程关机和重启</b><small>只授权给你信任的手机。</small></div><input type="checkbox" role="switch" id="power" aria-label="允许远程关机和重启"></div>
+      <small id="deviceHelp">点击下方权限可单独授权或撤销。只有总开关和设备授权同时开启时才生效。关闭总开关会保留设备授权。</small>
+      <div id="devices" aria-label="已配对手机权限"></div>
     </div>
   </div>
 </dialog>
-<div id="shutdown" role="alert" hidden>电脑已计划关机或重启<button class="soft" id="abort">取消计划</button></div>
+<div id="shutdown" role="alert" hidden><span id="powerPlan">电脑已计划关机或重启</span><button class="soft" id="abort">取消计划</button></div>
 <div id="toast" role="status" hidden></div>
 <div id="dropzone" hidden>松开以导入工作流 · JSON 或 PNG</div>
 </body>

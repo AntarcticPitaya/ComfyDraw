@@ -107,6 +107,28 @@
   let flows=[], current='', spec=null, values={}, inputs=new Map(), edited=new Set(), revision=0;
   let job=null, waiting=false, uploads=0, pendingPrompt=null;
   const editions = new Map();
+  let draftId=null;
+  function draftNote(text='') {
+    txt('draftStamp',text);
+    show('localDraft',!!text);
+  }
+  function commitDraft() {
+    if (!spec || !draftId) return;
+    saveEdits();
+    draftNote(StudioDrafts.saveFlow(draftId,spec.fields,editions.get(JSON.stringify(draftId))));
+  }
+  listen('dropDraft',()=>{
+    if (!spec || loadingFlow) return;
+    confirmAction('清除当前工作流草稿？','将恢复此工作流默认值，不影响历史作品。','清除',()=>{
+      if (loadingFlow || !spec) return;
+      const message=StudioDrafts.write(draftId,{});
+      if (message) return toast(message);
+      editions.delete(JSON.stringify(draftId));
+      edited.clear();
+      values=Object.fromEntries(spec.fields.map(f=>[f.id,f.value]));
+      inputs.clear(); renderParams(); draftNote(); updateRun();
+    });
+  });
   const nav = [...document.querySelectorAll('nav [data-page]')];
   const historyItem = document.querySelector('nav [data-page=gallery]');
   const toolNames = new Set(['draw','tags','lab','chat','settings','history']);
@@ -157,32 +179,33 @@
     loadTools();
   });
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  let pageAnimation;
+  let railAnimation, railOffset=0;
   function syncMotion() {
     let enabled=true;
     try { enabled=localStorage.getItem('comfydraw_page_motion')!=='0'; } catch {}
     const skip=motion.matches || !enabled;
     document.documentElement.classList.toggle('still',skip);
-    if (skip) pageAnimation?.cancel();
+    StudioMotion.setEnabled(enabled);
+    if (skip) railAnimation?.cancel();
   }
   syncMotion();
   motion.addEventListener('change',syncMotion);
   window.addEventListener('storage',e=>{ if (!e.key || e.key==='comfydraw_page_motion') syncMotion(); });
   function animatePage(id, direction, from, to) {
-    pageAnimation?.cancel();
-    if (document.documentElement.classList.contains('still')) return;
+    StudioMotion.enter($(id), direction, true);
+    if (!StudioMotion.enabled()) return;
     if (from && from!==to) {
       // Slide the selection marker along the rail without moving the click targets.
-      const dy=from.offsetTop-to.offsetTop;
-      to.querySelector('.rail-mark').animate([
+      // Continue from the visible marker if navigation was interrupted.
+      const elapsed=railAnimation?.effect.getComputedTiming().progress;
+      const dy=from.offsetTop-to.offsetTop+(elapsed == null ? 0 : railOffset*(1-elapsed));
+      railOffset=dy;
+      railAnimation?.cancel();
+      railAnimation=to.querySelector('.rail-mark').animate([
         {transform:'translateY('+dy+'px)'},
         {transform:'translateY(0)'}
-      ],{duration:300,easing:'cubic-bezier(.19,.8,.26,1)'});
+      ],{duration:245,easing:'cubic-bezier(.22,.74,.24,1)'});
     }
-    pageAnimation=$(id).animate([
-      {opacity:.58, transform:'translateY('+(direction*10)+'px) scale(.996)'},
-      {opacity:1, transform:'none'}
-    ], {duration:265, easing:'cubic-bezier(.18,.82,.25,1)'});
   }
   nav.forEach(n=>n.append(el('span',null,'rail-mark')));
   nav[0].setAttribute('aria-current','page');
@@ -267,6 +290,14 @@
   }
   window.openTools=openTools;
   window.deskNavigation={
+    // Give the artist lab the same input events as normal editing. On a
+    // workflow reload, the old fields are detached and a stale preview fails.
+    artistTarget() {
+      if (!spec || loadingFlow) return null;
+      const field=role=>inputs.get(spec.fields.find(f=>f.role===role)?.id);
+      return {label:'本机工作流 · '+current, pos:field('positive'), neg:field('negative'),
+        reveal:()=>openTools('studio')};
+    },
     changed(name) {
       if (!frameReady || !toolNames.has(page) || !toolNames.has(name) || page===name) return;
       openTools(name,true);
@@ -274,29 +305,58 @@
     panel(name) { if (name==='connection' || name==='mobile') openSheet(name); }
   };
   listen('trials',()=>{openTrials=true;openTools('lab');});
-  window.usePrompt=(pos,neg)=>{
+  window.usePrompt=(pos,neg,parts=[{name:'正向提示词',text:pos}])=>{
     openTools('studio');
-    pendingPrompt={positive:pos,negative:neg};
+    pendingPrompt={pos,neg,parts};
     if (spec) receivePrompt();
-    else toast('选择带有提示词的工作流后即可填入。');
+    else toast('选择工作流后预览要填入的内容。');
   };
   function receivePrompt() {
-    let count=0;
-    for (const [key,value] of Object.entries(pendingPrompt)) {
-      if (typeof value !== 'string' || (!value.trim() && key==='positive')) continue;
-      const field=spec.fields.find(f=>f.role===key);
-      if (!field) continue;
-      const input=inputs.get(field.id);
-      input.value=value;
-      input.dispatchEvent(new Event('input'));
-      input.closest('details').open=true;
-      count++;
+    const dialog=$('transfer'), source=pendingPrompt;
+    const positive=spec.fields.filter(f=>f.role==='positive' && inputs.has(f.id));
+    const negative=spec.fields.find(f=>f.role==='negative' && inputs.has(f.id));
+    if (!positive.length) return toast('未找到正向框，请切换工作流后预览。');
+    if (dialog.open) dialog.close();
+    const {pos,neg,parts}=source, dest=spec;
+    const mode=$('transferSelect');
+    mode.value='merge';
+    show('transferMode',parts.length>1 && positive.length>=parts.length);
+    txt('transferFlow',current);
+    const line=(title,value)=>{
+      const row=el('div',null,'prompt-map');
+      row.append(el('small',title),el('p',value));
+      return row;
+    };
+    $('transferSource').replaceChildren(...(parts.length>1 ? parts.map(p=>line(p.name,p.text || '空 · 不写入')) : []));
+    let writes;
+    function preview() {
+      writes=mode.value==='split' ? parts.map((p,i)=>[positive[i],p.text,p.name]).filter(([,v])=>v.trim()) :
+        [[positive[0],pos,'完整正向']];
+      if (negative && neg?.trim()) writes.push([negative,neg,'全局负向']);
+      $('transferPreview').replaceChildren(...writes.map(([field,value,title])=>{
+        const old=inputs.get(field.id).value;
+        return line(title+' → #'+field.node+' '+field.title,old && old!==value ? '原：'+old+'\n改为：'+value : value);
+      }));
+      txt('transferNote',!neg?.trim()?'未填写负向，将保留工作流原值。':!negative?'未找到负向节点，以下内容不会带入：'+neg:'其余节点保持原值。');
     }
-    if (count) {
-      $('editor').scrollTop=0;
-      toast('已填入当前工作流的提示词');
+    mode.onchange=preview;
+    preview();
+    dialog.oncancel=()=>{pendingPrompt=null;};
+    $('transferBack').onclick=()=>{pendingPrompt=null;dialog.close();};
+    $('transferApply').onclick=()=>{
+      if (dest!==spec || loadingFlow) return toast('工作流正在更新，请稍后确认。');
+      for (const [field,value] of writes) {
+        const input=inputs.get(field.id);
+        input.value=value;
+        input.dispatchEvent(new Event('input'));
+        input.closest('details').open=true;
+      }
       pendingPrompt=null;
-    } else toast('当前工作流没有对应的提示词输入，请切换工作流。');
+      dialog.close();
+      $('editor').scrollTop=0;
+      toast('已填入 '+writes.length+' 个提示词框');
+    };
+    dialog.showModal();
   }
   document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>openTools(b.dataset.page));
   listen('nativeMode',()=>openTools('comfy'));
@@ -327,6 +387,72 @@
     const r=$('panel').getBoundingClientRect();
     if (e.clientX<r.left || e.clientY<r.top || e.clientX>r.right || e.clientY>r.bottom) $('panel').close();
   };
+  function confirmAction(title,body,action,fn) {
+    const d=$('ask');
+    txt('askTitle',title);txt('askText',body);txt('askYes',action);
+    d.returnValue='';
+    d.onclose=()=>{if (d.returnValue==='yes') fn();};
+    d.showModal();
+  }
+  let deviceListKey='',powerClock;
+  const permissionNames={control:'服务',power:'电源'};
+  const permissionActions={control:'启停 ComfyUI、卸载模型',power:'关机、重启和取消电源计划'};
+  const deviceName=d=>d.name+' · '+d.id.slice(-4);
+  function changePermission(d,key,globalOn) {
+    if (configBusy) return;
+    const name=permissionNames[key], grant=!d[key], who=deviceName(d);
+    const save=()=>{
+      const now=status.devices?.find(item=>item.id===d.id);
+      if (!now || now.name!==d.name || now.power!==d.power || now.control!==d.control || status[key]!==globalOn)
+        return toast('设备或授权状态已变化，请重新确认。');
+      configure('device-permissions',{id:d.id,power:d.power,control:d.control,[key]:grant});
+    };
+    if (!grant) return save();
+    const when=globalOn?'授权后即可远程':'当前总开关已关闭，重新开启后即可远程';
+    confirmAction('允许这台手机控制'+name+'？',who+'。'+when+permissionActions[key]+'。仅更改此设备的'+name+'权限。','允许',save);
+  }
+  function devices(s) {
+    const list=s.devices||[];
+    txt('paired',s.paired ? (list.length || '已有')+' 台手机已配对' : '暂无配对设备');
+    show('deviceHelp',list.length>0);
+    const key=JSON.stringify([s.control,s.power,list.map(d=>[d.id,d.name,d.online,d.online?0:d.lastSeen,d.power,d.control])]);
+    if (key===deviceListKey) return;
+    deviceListKey=key;
+    $('devices').replaceChildren(...list.map(d=>{
+      const row=el('div',null,'row'),label=el('div',deviceName(d));
+      label.append(el('small',d.online?'当前在线':d.lastSeen?'上次在线 '+date(d.lastSeen):'暂未连接'));
+      row.append(label,button('解除',()=>confirmAction('解除这台手机？',deviceName(d)+' 将需要重新配对。其余设备保持连接。','解除',()=>configure('revoke-device',{id:d.id})),'ghost danger'));
+      const known=typeof d.control==='boolean' && typeof d.power==='boolean';
+      const group=el('div',null,'phone-rights');
+      for (const [key,name] of Object.entries(permissionNames)) {
+        const available=known && typeof s[key]==='boolean';
+        const state=!available?'未知':!d[key]?'未授权':s[key]?'已授权':'已授权 · 暂停';
+        const toggle=button(null,()=>changePermission(d,key,s[key]),'phone-permission');
+        toggle.dataset.permission=key;
+        toggle.disabled=!available;
+        toggle.setAttribute('aria-pressed',String(d[key]===true));
+        toggle.setAttribute('aria-label',deviceName(d)+' · '+name+'权限 · '+state);
+        toggle.title=!available?'设备权限暂不可用':(d[key]?'点击撤销：':'点击授权：')+permissionActions[key]+(s[key]?'':'（总开关已关闭）');
+        toggle.classList.toggle('effective',!!(available && s[key] && d[key]));
+        toggle.append(el('span',name),el('span',state));
+        group.append(toggle);
+      }
+      row.append(group);
+      return row;
+    }));
+  }
+  function powerPlan(s) {
+    clearInterval(powerClock);
+    const plan=s.powerAction;
+    if (!plan) { txt('powerPlan','电脑已计划关机或重启');return; }
+    const end=Date.now()+plan.remaining*1000;
+    const tick=()=>{
+      const secs=Math.ceil((end-Date.now())/1000);
+      txt('powerPlan',(plan.unverified?'待系统核实 · ':'')+(plan.action==='restart'?'重启':'关机')+
+        (secs>0?' · 约 '+secs+' 秒':' · 时间已到，请检查系统提示'));
+    };
+    tick();powerClock=setInterval(tick,1000);
+  }
   function openSheet(name) {
     closeList();
     sheet=name;
@@ -383,7 +509,7 @@
     txt('fingerprint',String(s.fingerprint||'').replace(/^(.{4})(.{4})(.{4})(.{4})$/,'$1 $2 $3 $4'));
     txt('code',s.expires>0 ? s.code : '');
     txt('expires',s.expires>0 ? '请在 '+Math.ceil(s.expires)+' 秒内输入，核对手机上的指纹。' : '生成新配对码以连接手机。');
-    txt('paired',s.paired ? '手机已配对' : '暂无配对设备');
+    devices(s);powerPlan(s);
     show('revoke',!!s.paired);
     show('shutdown',!!s.shutting);
     if (s.shutting) ($('panel').open?$('panel'):document.body).append($('shutdown'));
@@ -397,6 +523,7 @@
     configBusy=true;
     const keys=['lan','power','control','service','pair','revoke','abort'];
     keys.forEach(id=>$(id).disabled=true);
+    $('devices').inert=true;
     let ok=false;
     try {
       status=await api(path,data);
@@ -406,15 +533,36 @@
       configBusy=false;
       ++statusSerial;
       keys.forEach(id=>$(id).disabled=false);
+      $('devices').inert=false;
       updateStatus(status);
     }
     if (ok && reload) await loadFlows().catch(error);
     return ok;
   }
-  ['lan','power','control'].forEach(id=>$(id).onchange=()=>configure('config',{[id]:$(id).checked}));
+  $('lan').onchange=()=>configure('config',{lan:$('lan').checked});
+  for (const [key,name] of Object.entries(permissionNames)) {
+    $(key).onchange=()=>{
+      const enable=$(key).checked;
+      $(key).checked=status[key]===true;
+      if (!enable) return configure('config',{[key]:false});
+      const recipients=()=> (status.devices || []).filter(d=>d[key]!==false).map(deviceName).join('、');
+      const before=recipients();
+      const who=before?'以下手机将获得权限：'+before+'。':'当前没有已授权的手机。';
+      confirmAction('开启'+name+'总开关？',who+'已授权的手机可远程'+permissionActions[key]+'。','开启',()=>{
+        if (before!==recipients()) return toast('设备授权已变化，请重新确认。');
+        configure('config',{[key]:true});
+      });
+    };
+  }
   listen('pair',()=>configure('pair',{}));
-  listen('revoke',()=>configure('revoke',{}));
-  listen('abort',()=>configure('service',{action:'cancel'}));
+  listen('revoke',()=>{
+    const ids=JSON.stringify(status.devices?.map(d=>d.id));
+    confirmAction('解除全部配对？','已配对的 '+(status.devices?.length||'所有')+' 台手机都需要重新配对。','全部解除',()=>{
+      if (ids!==JSON.stringify(status.devices?.map(d=>d.id))) return toast('设备列表已变化，请重新确认。');
+      configure('revoke',{});
+    });
+  });
+  listen('abort',async()=>{ if (await configure('service',{action:'cancel'})) toast('已取消电源操作'); });
   async function toggleService() {
     const stopping=!!status.managed;
     if (stopping && (status.queue || job)) { toast('请先等待生成队列完成。'); return; }
@@ -427,6 +575,9 @@
     $('installs').replaceChildren(el('small','正在扫描…'));
     let installs;
     try { ({installs}=await api('scan',{root})); } finally { $('installs').replaceChildren(); }
+    const normalized=s=>s.replace(/[\\/]+$/,'').toLowerCase();
+    const matched=root && installs.some(i=>normalized(i.root)===normalized(root) || normalized(i.root)===normalized(root)+'\\comfyui');
+    if (root) $('installs').append(el('small','已扫描：'+root+(matched?'':' · 未识别，请检查是否包含 main.py。')));
     if (!installs.length) {
       $('installs').append(el('small','没有找到安装，请在下方填写路径。'));
       return;
@@ -437,7 +588,7 @@
       $('installs').replaceChildren();
       toast('已填入路径，请保存连接。');
     };
-    if (installs.length===1) choose(installs[0]);
+    if (installs.length===1 && (!root || matched)) choose(installs[0]);
     else {
       $('installs').append(el('small','请选择安装目录'));
       installs.forEach(i=>$('installs').append(button(i.root,()=>choose(i))));
@@ -497,16 +648,17 @@
   };
   document.addEventListener('pointerdown',e=>{ if (!e.target.closest('.selector')) closeList(); });
   let catalogRevision=0;
-  async function loadFlows(prefer) {
-    const request=++catalogRevision, response=await api('flows');
+  async function loadFlows(prefer,force=false) {
+    const request=++catalogRevision, response=await api(force?'flows?refresh=1':'flows');
     if (request!==catalogRevision) return;
     flows=response.flows;
     let last;
     try { last=localStorage.getItem('lastStudioFlow'); } catch {}
     const target=[prefer,current,last,flows[0]].find(s=>flows.includes(s));
     await selectFlow(target || '');
+    if (force && response.metadataWarning) toast(response.metadataWarning);
   }
-  listen('refresh',()=>busy($('refresh'),()=>loadFlows()));
+  listen('refresh',()=>busy($('refresh'),()=>loadFlows(null,true)));
   listen('import',()=>$('json').click());
   listen('browse',()=>{ closeList(); $('import').click(); });
   async function importFile(file) {
@@ -550,7 +702,7 @@
     return f.type==='choice' || typeof v==='string';
   }
   function saveEdits() {
-    if (spec) editions.set(current,Object.fromEntries([...edited].map(key=>[key,values[key]])));
+    if (spec && draftId) editions.set(JSON.stringify(draftId),Object.fromEntries([...edited].map(key=>[key,values[key]])));
   }
   async function selectFlow(name,restore) {
     const request=++revision;
@@ -558,6 +710,7 @@
     closeList();
     saveEdits();
     current=name;
+    if (!updating) draftNote();
     loadingFlow=!!name;
     txt('current',name || '选择工作流');
     txt('notice','');
@@ -583,8 +736,11 @@
       }
       values={}; edited=new Set(); inputs=new Map();
       spec=data;
-      const draft=restore || editions.get(name) || {};
-      const skipped=[];
+      draftId=['desktop',status.port||8188,status.root||'',name];
+      const record=StudioDrafts.flow(draftId,spec.fields);
+      const draft=restore || editions.get(JSON.stringify(draftId)) || record.values;
+      const skipped=restore?[]:record.skipped;
+      draftNote(record.stamp);
       for (const f of spec.fields) {
         values[f.id]=f.value;
         if (Object.hasOwn(draft,f.id) && draft[f.id]!=null) {
@@ -604,6 +760,8 @@
       $('editor').scrollTop=scroll;
       if (skipped.length) toast('以下参数与本机不兼容，已恢复工作流原值：'+[...new Set(skipped)].join('、'));
       try { localStorage.setItem('lastStudioFlow',name); } catch {}
+      if (restore) commitDraft();
+      if (data.metadataWarning) toast(data.metadataWarning);
       if (pendingPrompt) receivePrompt();
     } catch(e) {
       if (request!==revision) return;
@@ -791,6 +949,7 @@
       edited.add(f.id);
       values[f.id]=bool?input.checked:num?input.value===''?'':Number(input.value):input.value;
       if (slider) slider.value=input.value;
+      if (f.role!=='image') commitDraft();
       if (choices) {
         input.title=label.title+' · '+input.value;
         renderNotices();
@@ -852,6 +1011,7 @@
     txt('welcome',!connected?'连接本机，开始绘图':ready?'开始创作':spec?'请检查工作流':'选择工作流');
     txt('hint',!connected?'连接本机的 ComfyUI 后即可生成图片。':ready?'在右侧调整参数，按 Ctrl + Enter 生成图片。':spec?'右侧列出了当前环境中不可用的节点或参数。':'导入 JSON、带工作流的 PNG，或从本机目录中选择。');
     show('cta',!connected || !ready);
+    show('quickStart',!connected || !spec);
     txt('cta',connected?spec?'查看问题':'导入工作流':'本机设置');
   }
   listen('cta',()=>{
@@ -868,22 +1028,49 @@
     $('progress').firstElementChild.style.width=Math.max(2,Math.min(100,Math.round(100*progress)))+'%';
     txt('welcome',text);
     txt('hint','生成完成后，图片会自动保存在本机。');
-    show('cta',false);
+    show('cta',false);show('quickStart',false);
+  }
+  let cancelRevision=0,recovering=false,jobListKey='';
+  async function pendingJobs() {
+    if (job || waiting || recovering) { show('pendingJobs',false); return; }
+    const {items:pending=[]}=await api('jobs');
+    if (job || waiting || recovering) return;
+    show('pendingJobs',!!pending.length);
+    const signature=JSON.stringify(pending.map(j=>[j.id,j.state,j.error]));
+    if (signature===jobListKey) return;
+    jobListKey=signature;
+    $('pendingJobs').replaceChildren(...pending.map(j=>{
+      const row=el('div',null,'row'),desc=el('small',j.name+' · '+(j.error || (j.state==='queued'?'排队中':j.state==='cancelling'?'取消中':'进行中')));
+      row.append(desc,button(j.recoverable?'重新跟踪':'查看进度',async()=>{
+        if (job || waiting || recovering) return;
+        recovering=true;
+        try {
+          if (j.recoverable) await api('recover',{id:j.id});
+          job=j.id;show('pendingJobs',false);updateRun();
+          await pollJob(j.id);
+        } catch(e) {error(e);}
+        finally {recovering=false;job=null;updateRun();pendingJobs().catch(error);}
+      },'soft'));
+      return row;
+    }));
   }
   async function pollJob(id) {
     let failures=0;
     while (job===id) {
       let result;
+      const version=cancelRevision;
       try {
         result=await api('job?id='+encodeURIComponent(id));
         failures=0;
       } catch(e) {
+        if (job!==id || version!==cancelRevision || waiting) { await wait(350); continue; }
         if (++failures>4) throw e;
         jobProgress('正在恢复连接…',0);
         await wait(1550);
         continue;
       }
       if (job!==id) break;
+      if (version!==cancelRevision || waiting) { await wait(350); continue; }
       if (result.state==='done') {
         if (!result.images?.length) throw new Error('未收到任何图片，请检查工作流输出。');
         setImage(result.images[0]);
@@ -897,17 +1084,17 @@
       }
       if (result.state==='error') throw new Error(result.error||'生成失败');
       const progress=result.progress||0;
-      jobProgress(result.state==='queued'?'已加入队列':progress?'生成中 · '+Math.round(progress*100)+'%':'生成中…',progress);
+      jobProgress(result.state==='cancelling'?'取消中…':result.state==='queued'?'已加入队列':progress?'生成中 · '+Math.round(progress*100)+'%':'生成中…',progress);
       await wait(900);
     }
   }
   async function generate() {
-    if (waiting || $('run').disabled) return;
+    if (waiting || $('run').disabled || recovering && !job) return;
     if (job) {
       const id=job;
-      waiting=true; updateRun();
+      waiting=true; ++cancelRevision; updateRun();jobProgress('取消中…',0);
       try { await api('cancel',{id}); } catch(e) { error(e); }
-      finally { waiting=false; updateRun(); }
+      finally { ++cancelRevision;waiting=false; updateRun(); }
       return;
     }
     if (!status.online) {
@@ -937,11 +1124,11 @@
         if (f.type==='int' && !Number.isSafeInteger(payload[f.id]) && !edited.has(f.id)) delete payload[f.id];
       }
       const {id}=await api('generate',{name:current,values:payload});
-      job=id;
+      job=id;show('pendingJobs',false);
       waiting=false; updateRun();
       await pollJob(id);
     } catch(e) { error(e); }
-    finally { job=null; waiting=false; updateRun(); }
+    finally { job=null; waiting=false; updateRun(); pendingJobs().catch(error); }
   }
   listen('run',generate);
 
@@ -1033,11 +1220,20 @@
     $('expand').setAttribute('aria-label',$('expand').title);
   }
   listen('expand',toggleExpand);
-  async function loadHistory() {
+  let cursor='';
+  async function loadHistory(append=false) {
     const n=++historyRevision;
-    const response=await api('history');
+    const response=await api('history?limit=32&summary=1'+(append?'&cursor='+encodeURIComponent(cursor):''));
     if (historyRevision!==n) return;
-    items=response.items.flatMap(item=>item.images.map(image=>({item,image})));
+    const next=response.items.flatMap(item=>item.images.map(image=>({item,image})));
+    cursor=response.nextCursor || '';
+    if (append) {
+      const known=new Set(items.map(row=>row.image.url));
+      items.push(...next.filter(row=>!known.has(row.image.url)));
+      renderGallery(true);
+      return;
+    }
+    items=next;
     if (!selected && items.length) setImage(items[0].image);
     $('thumbs').replaceChildren();
     for (const {item,image} of items.slice(0,35)) {
@@ -1058,7 +1254,7 @@
   function renderGallery(more=false) {
     const box=$('galleryGrid');
     if (!more) { shown=0;box.replaceChildren(); }
-    txt('galleryCount','本机工作流 · '+items.length+' 张');
+    txt('galleryCount','本机工作流 · '+(cursor?'已载入 ':'')+items.length+' 张');
     if (!items.length) {
       const empty=el('div',null,'gallery-empty');
       empty.append(ico('paint'),el('h2','还没有工作流作品'),el('p','本机工作流生成的图片会显示在这里，可查看大图或恢复参数。'),button('选择工作流',()=>openTools('studio'),'soft accent'));
@@ -1081,7 +1277,8 @@
         try {
           if (!flows.includes(item.name)) await loadFlows();
           if (!flows.includes(item.name)) throw new Error('原工作流已移除，请重新导入。');
-          await selectFlow(item.name,item.values);
+          const data=item.values?item:await api('job?id='+encodeURIComponent(item.id));
+          await selectFlow(item.name,data.values);
           if (spec) toast('已还原工作流参数');
         } catch(e) { error(e); }
       },'soft');
@@ -1089,11 +1286,11 @@
       save.href=image.url;save.download=image.name;save.title='保存图片';save.append(ico('download'));
       row.append(restore,save);article.append(preview,caption,row);box.append(article);
     }
-    show('more',shown<items.length);
+    show('more',shown<items.length || !!cursor);
   }
-  listen('more',()=>renderGallery(true));
+  listen('more',()=>busy($('more'),()=>shown<items.length?renderGallery(true):loadHistory(true)));
   window.addEventListener('keydown',e=>{
-    if (e.isComposing || $('panel').open || page!=='studio') return;
+    if (e.isComposing || document.querySelector('dialog[open]') || page!=='studio') return;
     if (e.key==='Escape') {
       if (!$('flows').hidden) closeList();
       else if ($('studio').classList.contains('full')) toggleExpand();
@@ -1113,7 +1310,7 @@
     if (e.key.toLowerCase()==='f') toggleExpand();
   });
   async function pollStatus() {
-    try { await refreshStatus(); }
+    try { await refreshStatus(); pendingJobs().catch(()=>{}); if (!catalogRevision) loadFlows().catch(error); }
     catch {
       $('status').classList.remove('online');
       $('status').querySelector('span').textContent='本机连接中断';
@@ -1121,6 +1318,5 @@
     setTimeout(pollStatus,sheet==='mobile'?2200:5200);
   }
   pollStatus();
-  loadFlows().catch(error);
   loadHistory().catch(error);
 })();

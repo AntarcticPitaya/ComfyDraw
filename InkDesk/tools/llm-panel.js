@@ -127,6 +127,7 @@ function llmNormalizeStoredMessages(raw) {
     if (m.model) out.model = String(m.model);
     if (m.usage && typeof m.usage === 'object') out.usage = m.usage;
     if (m.partial) out.partial = true;
+    if (m.finishReason) out.finishReason = String(m.finishReason).slice(0, 32);
     if (m.reverseResult) out.reverseResult = true;
     if (m.greeting) out.greeting = true;
     if (Array.isArray(m.images) && m.images.length) {
@@ -997,19 +998,24 @@ function llmModeStore(modeId, create) {
   return m || null;
 }
 
+let unsavedChatMessages = new WeakSet();
+
 function llmPersistSessions() {
   try {
     localStorage.setItem(LLM_SESSIONS_KEY, JSON.stringify(LLM_STATE.sessionStore));
-    LLM_STATE.sessionSaveWarningShown = false;
   } catch (e) {
-    console.warn('会话记录保存失败（本地存储空间不足）', e);
-    if (!LLM_STATE.sessionSaveWarningShown) {
-      LLM_STATE.sessionSaveWarningShown = true;
-      toast('会话没有保存到本机；请复制重要内容并释放应用存储空间', 5000);
-    }
+    if (!LLM_STATE.sessionSaveWarningShown) toast('会话未保存，请释放本机空间后重试', 4000);
+    LLM_STATE.sessionSaveWarningShown = true;
+    llmRenderNotice();
     return false;
   }
-  llmPruneChatImages();
+  if (LLM_STATE.sessionSaveWarningShown) {
+    LLM_STATE.sessionSaveWarningShown = false;
+    unsavedChatMessages = new WeakSet();
+    llmRenderNotice();
+  }
+  // This synchronous snapshot is the only authority for attachment cleanup.
+  llmPruneChatImages(LLM_STATE.sessionStore);
   return true;
 }
 
@@ -1078,7 +1084,8 @@ async function llmDeleteSession(sessionId) {
   const ok = await uiConfirm('只删除这段对话记录，不影响人物卡、其他会话、预注入和 API 设置。', {
     title: '删除会话「' + target.title + '」？', confirmText: '删除会话', danger: true, tone: 'danger',
   });
-  if (!ok) return false;
+  if (!ok || LLM_STATE.generating || modeId !== LLM_STATE.activeMode) return false;
+  const before = {sessions:m.sessions, activeSessionId:m.activeSessionId};
   m.sessions = m.sessions.filter(function (x) { return x.id !== sessionId; });
   if (!m.sessions.length) {
     const fresh = llmCreateSessionObject(modeId, llmAllCards());
@@ -1088,8 +1095,12 @@ async function llmDeleteSession(sessionId) {
     m.activeSessionId = m.sessions[0].id;
   }
   const active = m.sessions.find(function (x) { return x.id === m.activeSessionId; }) || m.sessions[0];
+  if (!llmPersistSessions()) {
+    Object.assign(m, before);
+    toast('删除未保存，已保留原会话和图片');
+    return false;
+  }
   LLM_STATE.messages = active.messages;
-  llmPersistSessions();
   llmRenderMessages();
   llmUpdateModeUi();
   llmRenderCardManager();
@@ -1138,7 +1149,7 @@ function llmUpdateHeaderCollapseUi() {
 function llmToggleHeader() {
   LLM_STATE.headerExpanded = !LLM_STATE.headerExpanded;
   try { localStorage.setItem('comfydraw_llm_header_expanded_v1', LLM_STATE.headerExpanded ? '1' : '0'); } catch (e) { }
-  llmUpdateHeaderCollapseUi();
+  StudioMotion.resize(document.querySelector('#page-chat .llm-top'), llmUpdateHeaderCollapseUi);
   llmFollowIfPinned();
 }
 
@@ -1499,8 +1510,19 @@ async function llmDeleteImportedCard(id, event) {
     title: '删除人物卡「' + card.name + '」？', confirmText: '删除人物卡', danger: true, tone: 'danger',
   });
   if (!ok) return;
-  LLM_STATE.importedCards = LLM_STATE.importedCards.filter(function (c) { return c.id !== id; });
-  delete LLM_STATE.sessionStore.modes[llmModeKeyForCard(id)];
+  const previousCards = LLM_STATE.importedCards;
+  const modeKey = llmModeKeyForCard(id);
+  const previousMode = LLM_STATE.sessionStore.modes[modeKey];
+  LLM_STATE.importedCards = previousCards.filter(c => c.id !== id);
+  if (!llmSaveImportedCards()) { LLM_STATE.importedCards = previousCards; return; }
+  delete LLM_STATE.sessionStore.modes[modeKey];
+  if (!llmPersistSessions()) {
+    if (previousMode) LLM_STATE.sessionStore.modes[modeKey] = previousMode;
+    LLM_STATE.importedCards = previousCards;
+    llmSaveImportedCards();
+    toast('删除未完成，已保留原会话和图片');
+    return;
+  }
   if (LLM_STATE.activeMode === llmModeKeyForCard(id)) {
     LLM_STATE.activeMode = LLM_PROMPT_MODE;
     try { localStorage.setItem(LLM_ACTIVE_MODE_KEY, LLM_PROMPT_MODE); } catch (e) { }
@@ -1509,8 +1531,6 @@ async function llmDeleteImportedCard(id, event) {
     pm.activeSessionId = ps.id;
     LLM_STATE.messages = ps.messages;
   }
-  llmSaveImportedCards();
-  llmPersistSessions();
   llmUpdateModeUi();
   llmRenderMessages();
   llmRenderCardManager();
@@ -1829,6 +1849,29 @@ async function llmHttp(url, options) {
   return { status: response.status, data: data, text: text };
 }
 
+// SSE may stop at a clean transport EOF without the model having finished.
+function llmFinishState(reason, done) {
+  const value = String(reason || '').toLowerCase();
+  if (['stop','end_turn','completed','complete','eos','stop_sequence'].includes(value) || (!value && done)) {
+    return {partial:false, finishReason:value || 'done'};
+  }
+  const status = ['length','max_tokens','max_output_tokens'].includes(value) ? 'length'
+    : value === 'content_filter' ? 'content_filter' : 'unconfirmed';
+  return {partial:true, finishReason:status};
+}
+
+function llmPartialLabel(reason) {
+  switch (reason) {
+    case 'length': return '已达回复长度上限';
+    case 'content_filter': return '服务已提前结束回复';
+    case 'network': return '连接中断，部分回复';
+    case 'timeout': return '等待超时，部分回复';
+    case 'cancelled': return '已停止接收（部分）';
+    case 'interrupted': return '接收中断，部分回复';
+    default: return '结束状态未确认';
+  }
+}
+
 // OpenAI 兼容 SSE 流式读取。onDelta(fullText, newPiece) 会在每个文本增量到达时触发。
 async function llmStreamChat(url, options, onDelta) {
   options = options || {};
@@ -1886,106 +1929,72 @@ async function llmStreamChat(url, options, onDelta) {
     try { data = JSON.parse(text); } catch (e2) { throw llmMakeError('语言模型返回格式不正确', 'protocol'); }
     const content = llmExtractContent(data);
     if (onDelta) onDelta(content, content);
-    return { content: content, model: data.model || '', usage: data.usage || null };
+    return {content, model:data.model || '', usage:data.usage || null, ...llmFinishState(data.choices?.[0]?.finish_reason, true)};
   }
 
-  let reader = null;
-  try { reader = response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null; }
-  catch (e) { reader = null; }
-  if (!reader) {
-    // 极旧 WebView 没有 ReadableStream：退回一次性读取 SSE，仍能拿到完整文本。
-    let text = '';
-    try { text = await response.text(); } catch (e) { cleanup(); throw llmMakeError('读取流式响应失败', 'network'); }
-    cleanup();
-    const lines = text.replace(/\r\n/g, '\n').split('\n');
-    let full = '', model = '', usage = null;
-    lines.forEach(function (line) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) return;
-      const raw = trimmed.slice(5).trim();
-      if (!raw || raw === '[DONE]') return;
-      try {
-        const j = JSON.parse(raw);
-        if (j.model) model = j.model;
-        if (j.usage) usage = j.usage;
-        const piece = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
-        if (typeof piece === 'string') full += piece;
-      } catch (e2) { }
-    });
-    if (!full) throw llmMakeError('语言模型没有返回流式文本', 'protocol');
-    if (onDelta) onDelta(full, full);
-    return { content: full, model: model, usage: usage };
-  }
-
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-  let full = '', model = '', usage = null;
-  const handleData = function (raw) {
-    if (!raw || raw === '[DONE]') return;
+  const reader = response.body?.getReader?.();
+  let buffer = '', full = '', model = '', usage = null;
+  let done = false, finishReason = '';
+  function handleData(raw) {
+    raw = raw.trim();
+    if (!raw || done) return;
+    if (raw === '[DONE]') { done = true; return; }
     let j;
     try { j = JSON.parse(raw); }
-    catch (e) { throw llmMakeError('流式响应分块不是有效 JSON', 'protocol'); }
-    if (j && j.error) {
-      const em = sanitizeLlmError(j.error);
-      throw llmMakeError('流式响应错误：' + em, 'server');
-    }
-    if (j && j.model) model = j.model;
-    if (j && j.usage && typeof j.usage === 'object') usage = j.usage;
-    const choice = j && j.choices && j.choices[0];
-    const delta = choice && choice.delta || {};
-    let piece = delta.content;
+    catch (_) { throw llmMakeError('流式响应分块不是有效 JSON', 'protocol'); }
+    if (j?.error) throw llmMakeError('流式响应错误：' + sanitizeLlmError(j.error), 'server');
+    if (j?.model) model = j.model;
+    if (j?.usage && typeof j.usage === 'object') usage = j.usage;
+    const choice = j?.choices?.[0];
+    if (choice?.finish_reason) finishReason = choice.finish_reason;
+    let piece = choice?.delta?.content;
     if (Array.isArray(piece)) {
-      piece = piece.map(function (p) { return typeof p === 'string' ? p : ((p && (p.text || p.content)) || ''); }).join('');
+      piece = piece.map(p => typeof p === 'string' ? p : (p?.text || p?.content || '')).join('');
     }
-    if (typeof piece !== 'string' && choice && choice.message && typeof choice.message.content === 'string') piece = choice.message.content;
+    if (typeof piece !== 'string') piece = choice?.message?.content;
     if (typeof piece === 'string' && piece) {
       full += piece;
       if (onDelta) onDelta(full, piece);
     }
-  };
-  const processBlocks = function (flush) {
-    buffer = buffer.replace(/\r\n/g, '\n');
-    let split;
-    while ((split = buffer.indexOf('\n\n')) >= 0) {
-      const block = buffer.slice(0, split);
-      buffer = buffer.slice(split + 2);
-      const dataLines = block.split('\n').filter(function (l) { return l.startsWith('data:'); })
-        .map(function (l) { return l.slice(5).replace(/^ /, ''); });
-      if (dataLines.length) handleData(dataLines.join('\n'));
+  }
+  function processBlocks(flush) {
+    const blocks = buffer.replace(/\r\n/g, '\n').split('\n\n');
+    buffer = flush ? '' : blocks.pop();
+    for (const block of blocks) {
+      if (done) break;
+      const lines = block.split('\n').filter(line => line.startsWith('data:'));
+      if (lines.length) handleData(lines.map(line => line.slice(5).replace(/^ /, '')).join('\n'));
     }
-    if (flush && buffer.trim()) {
-      const rest = buffer.split('\n').filter(function (l) { return l.startsWith('data:'); })
-        .map(function (l) { return l.slice(5).replace(/^ /, ''); });
-      if (rest.length) handleData(rest.join('\n'));
-      buffer = '';
-    }
-  };
+  }
   try {
-    while (true) {
-      const read = await reader.read();
-      if (read.done) {
-        buffer += decoder.decode();
-        processBlocks(true);
-        break;
+    if (reader) {
+      const decoder = new TextDecoder('utf-8');
+      while (!done) {
+        const read = await reader.read();
+        if (read.done) {
+          buffer += decoder.decode();
+          processBlocks(true);
+          break;
+        }
+        buffer += decoder.decode(read.value, {stream:true});
+        processBlocks(false);
       }
-      buffer += decoder.decode(read.value, { stream: true });
-      processBlocks(false);
+    } else {
+      // Old WebView without ReadableStream: use the very same completion checks.
+      buffer = await response.text();
+      processBlocks(true);
     }
   } catch (e) {
-    try {
-      const cancelTask = reader.cancel();
-      if (cancelTask && typeof cancelTask.catch === 'function') cancelTask.catch(function () { });
-    } catch (ignored) { }
-    cleanup();
-    if (e && e.kind) throw e;
-    if ((suppliedCtl && ctl.signal.aborted && !timedOut) || (!suppliedCtl && external && external.aborted)) {
-      throw llmMakeError('已取消本次语言模型请求', 'cancelled');
-    }
+    if (e?.kind) throw e;
     if (timedOut) throw llmMakeError('语言模型响应超时，请稍后重试', 'timeout');
+    if (ctl.signal.aborted) throw llmMakeError('已取消本次语言模型请求', 'cancelled');
     throw llmMakeError('流式连接中断，请重试', 'network');
+  } finally {
+    cleanup();
+    if (reader) try { reader.cancel().catch(() => {}); } catch (_) {}
   }
-  cleanup();
-  return { content: full, model: model, usage: usage };
+  if (!full) throw llmMakeError('语言模型没有返回流式文本', 'protocol');
+  return {content:full, model, usage, ...llmFinishState(finishReason, done)};
 }
 
 function sanitizeLlmError(error) {
@@ -2412,8 +2421,10 @@ function llmFormatTime(ts) {
 }
 
 function llmSaveMessages() {
-  LLM_STATE.messages = LLM_STATE.messages.slice(-LLM_SESSION_MESSAGE_LIMIT);
-  llmPersistCurrentSession();
+  const saved = llmPersistCurrentSession();
+  const latest = LLM_STATE.messages[LLM_STATE.messages.length - 1];
+  if (!saved && latest) unsavedChatMessages.add(latest);
+  return saved;
 }
 
 // Only sending a new message, changing conversations or tapping ↓ forces a jump.
@@ -2512,7 +2523,7 @@ function llmCreateMessageEl(msg) {
   let infoText = msg.greeting ? ('角色开场白 · ' + llmFormatTime(msg.ts)) : llmFormatTime(msg.ts);
   if (msg.role === 'assistant' && msg.model) infoText += (infoText ? ' · ' : '') + msg.model;
   if (msg.usage && msg.usage.total_tokens) infoText += ' · ' + msg.usage.total_tokens + ' tokens';
-  if (msg.partial) infoText += (infoText ? ' · ' : '') + '已停止接收（部分）';
+  if (msg.partial) infoText += (infoText ? ' · ' : '') + llmPartialLabel(msg.finishReason || 'cancelled');
   info.textContent = infoText;
   meta.appendChild(info);
   const actions = document.createElement('div');
@@ -2522,6 +2533,24 @@ function llmCreateMessageEl(msg) {
   copy.textContent = '复制';
   copy.onclick = function () { llmCopyMessage(index()); };
   actions.appendChild(copy);
+  if (msg.role === 'assistant' && msg.partial) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'accent';
+    more.textContent = '续写';
+    more.title = '把续写请求放入输入框，确认后再发送';
+    more.onclick = () => {
+      if (LLM_STATE.generating) return toast('请先等待当前回复完成');
+      const input = $('llmInput');
+      if (input.value.trim() || LLM_STATE.pendingImages.length) return toast('请先处理输入框中的草稿或图片');
+      const suffix = index() === LLM_STATE.messages.length - 1
+        ? '' : '，原文末尾是「' + msg.content.slice(-160) + '」';
+      input.value = '请接着刚才未完成的回复继续写，不要重复已有内容' + suffix + '。';
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+      llmAutoGrow();
+    };
+    actions.appendChild(more);
+  }
   if (msg.role === 'user' && Array.isArray(msg.images) && msg.images.length) {
     const reverse = document.createElement('button'); reverse.type = 'button'; reverse.className = 'accent'; reverse.textContent = '反推提示词';
     reverse.onclick = function () { llmReverseImageFromMessage(index()); };
@@ -2574,6 +2603,15 @@ function llmRenderMessages() {
       else thread.appendChild(article);
     }
     if (article.llmReverseButton) article.llmReverseButton.disabled = LLM_STATE.generating;
+    const pending = unsavedChatMessages.has(msg);
+    if (pending && !article.llmPending) {
+      article.llmPending = document.createElement('span');
+      article.llmPending.textContent = '待保存';
+      article.querySelector('.llm-msg-meta').prepend(article.llmPending);
+    } else if (!pending && article.llmPending) {
+      article.llmPending.remove();
+      article.llmPending = null;
+    }
   });
   while (thread.childElementCount > messages.length) thread.lastElementChild.remove();
   if (empty) empty.style.display = LLM_STATE.messages.length ? 'none' : 'flex';
@@ -2626,13 +2664,36 @@ function llmUpdateStreamingBubble(text) {
   });
 }
 
+let llmCurrentNotice = {text:'', kind:''};
 function llmNotice(text, kind) {
+  llmCurrentNotice = {text:text || '', kind:kind || ''};
+  llmRenderNotice();
+}
+
+function llmRenderNotice() {
   const el = $('llmNotice');
   if (!el) return;
-  if (!text) { el.style.display = 'none'; el.textContent = ''; return; }
-  el.style.display = 'block';
-  el.className = 'llm-notice ' + (kind || '');
+  const {text, kind} = llmCurrentNotice;
+  const pending = LLM_STATE.sessionSaveWarningShown;
+  el.style.display = text || pending ? 'block' : 'none';
+  el.className = 'llm-notice ' + (kind || (pending ? 'warn' : ''));
   el.textContent = text;
+  if (!pending) return;
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap';
+  row.textContent = '会话待保存，关闭后可能丢失';
+  const retry = document.createElement('button');
+  retry.id = 'llmRetrySave';
+  retry.className = 'btn';
+  retry.type = 'button';
+  retry.textContent = '重试保存';
+  retry.onclick = () => {
+    if (!llmPersistCurrentSession()) return toast('保存仍失败，请先复制重要内容');
+    llmRenderMessages();
+    toast('会话已保存到本机');
+  };
+  row.appendChild(retry);
+  el.appendChild(row);
 }
 
 function llmUpdateSendButton() {
@@ -2680,11 +2741,16 @@ function llmCreateNewSession() {
   // 每个模式最多保留 30 个本地会话；优先移除最久未使用的非当前会话。
   const previousSessions = m.sessions.filter(function (s) { return s.id !== fresh.id; })
     .sort(function (a, b) { return (b.activeAt || b.updatedAt || 0) - (a.activeAt || a.updatedAt || 0); });
+  const before = {sessions:m.sessions, activeSessionId:m.activeSessionId};
   m.sessions = [fresh].concat(previousSessions).slice(0, LLM_MODE_SESSION_LIMIT);
   m.activeSessionId = fresh.id;
   LLM_STATE.messages = fresh.messages;
   LLM_STATE.streamingText = '';
-  llmPersistCurrentSession();
+  if (!llmPersistCurrentSession()) {
+    Object.assign(m, before);
+    LLM_STATE.messages = current?.messages || [];
+    return false;
+  }
   llmNotice('');
   llmUpdateModeUi();
   llmRenderMessages();
@@ -2834,6 +2900,7 @@ async function llmSend() {
     let content = '';
     let usage = null;
     let responseModel = payload.model;
+    let completion;
     const requestOptions = {
       method: 'POST',
       headers: llmAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -2842,17 +2909,19 @@ async function llmSend() {
       signal: LLM_STATE.abortCtrl.signal,
       controller: LLM_STATE.abortCtrl,
     };
-    if (LLM_STATE.streamEnabled) {
+    if (payload.stream) {
       const streamed = await llmStreamChat(LLM_STATE.baseUrl + '/chat/completions', requestOptions, llmUpdateStreamingBubble);
       content = String(streamed.content || '').trim();
       if (!content) throw llmMakeError('语言模型流式响应结束，但没有返回可用文本', 'protocol');
       usage = normalizeUsage(streamed.usage);
       responseModel = streamed.model || payload.model;
+      completion = {partial:streamed.partial, finishReason:streamed.finishReason};
     } else {
       const result = await llmHttp(LLM_STATE.baseUrl + '/chat/completions', requestOptions);
       content = llmExtractContent(result.data);
       usage = normalizeUsage(result.data && result.data.usage);
       responseModel = result.data && result.data.model || payload.model;
+      completion = llmFinishState(result.data?.choices?.[0]?.finish_reason, true);
     }
     LLM_STATE.messages.push({
       role: 'assistant',
@@ -2860,25 +2929,26 @@ async function llmSend() {
       ts: Date.now(),
       model: responseModel,
       usage: usage,
+      ...completion,
     });
-    LLM_STATE.messages = LLM_STATE.messages.slice(-LLM_SESSION_MESSAGE_LIMIT);
     llmSaveMessages();
+    if (completion.partial) llmNotice(llmPartialLabel(completion.finishReason) + ' · 已保留当前文字，可复制或续写。', 'warn');
     LLM_STATE.health = 'ok';
     LLM_STATE.error = '';
     setTimeout(function () { llmRefreshQuota({ silent: true }); }, 250);
   } catch (e) {
-    if (e && e.kind === 'cancelled') {
-      if (LLM_STATE.streamEnabled && LLM_STATE.streamingText.trim()) {
-        const partial = LLM_STATE.streamingText.trim();
-        LLM_STATE.messages.push({
-          role: 'assistant', content: partial, ts: Date.now(), model: payload.model, usage: null, partial: true,
-        });
-        LLM_STATE.messages = LLM_STATE.messages.slice(-LLM_SESSION_MESSAGE_LIMIT);
-        llmSaveMessages();
-        llmNotice('已停止接收，并保留已收到的 ' + partial.length + ' 字部分回复。服务端可能仍在处理并计费。', 'warn');
-      } else {
-        llmNotice('已取消等待。服务端可能仍在处理该请求；用户消息已保留，可重新编辑或发送。', 'warn');
-      }
+    const partial = payload.stream && LLM_STATE.streamingText.trim();
+    if (partial) {
+      const reason = ['cancelled','timeout','network'].includes(e?.kind) ? e.kind : 'interrupted';
+      LLM_STATE.messages.push({
+        role:'assistant', content:partial, ts:Date.now(), model:payload.model, usage:null,
+        partial:true, finishReason:reason,
+      });
+      llmSaveMessages();
+      LLM_STATE.error = reason === 'cancelled' ? '' : (e?.message || '流式接收中断');
+      llmNotice(llmPartialLabel(reason) + ' · 已保留 ' + partial.length + ' 字，可复制或续写。', 'warn');
+    } else if (e?.kind === 'cancelled') {
+      llmNotice('已取消等待。服务端可能仍在处理该请求；用户消息已保留。', 'warn');
     } else {
       let msg = e && e.message ? e.message : '语言模型请求失败';
       if (visionRequest && e && e.kind === 'http' && /image_url|multimodal|vision|图片|多模态|image/i.test(msg)) msg += '；当前模型可能不支持图片输入，请在设置里指定支持视觉的模型 ID';
@@ -2968,20 +3038,26 @@ async function llmChatImageUrl(id) {
   if (cached || !window.DeskMedia) return cached;
   try { return await window.DeskMedia.getUrl('chat', id); } catch (e) { return ''; }
 }
-function llmPruneChatImages() {
+function llmPruneChatImages(committed) {
+  if (!committed || LLM_STATE.preparingImages || LLM_STATE.sessionSaveWarningShown) return;
   try {
-    if (LLM_STATE.preparingImages) return;
-    const ids = [];
-    const add = function (messages) { (messages || []).forEach(function (m) { (m.images || []).forEach(function (im) { if (im && im.id) ids.push(im.id); }); }); };
-    const store = LLM_STATE.sessionStore;
-    if (store && store.modes) Object.keys(store.modes).forEach(function (modeId) { ((store.modes[modeId] && store.modes[modeId].sessions) || []).forEach(function (session) { add(session.messages); }); });
-    add(LLM_STATE.messages);
-    add([{images:LLM_STATE.pendingImages}]);
-    const active = new Set(ids);
-    Object.keys(LLM_EPHEMERAL_IMAGES).forEach(function (id) { if (!active.has(id)) delete LLM_EPHEMERAL_IMAGES[id]; });
-    if (window.AndroidBridge && typeof window.AndroidBridge.pruneChatImages === 'function') window.AndroidBridge.pruneChatImages(JSON.stringify(ids));
-    else if (window.DeskMedia) window.DeskMedia.prune('chat', ids).catch(function(e) { console.warn('清理聊天图片失败', e); });
-  } catch (e) { }
+    const active = new Set();
+    function add(images) {
+      for (const image of images || []) if (image?.id) active.add(image.id);
+    }
+    for (const mode of Object.values(committed.modes)) {
+      for (const session of mode.sessions) {
+        for (const message of session.messages) add(message.images);
+      }
+    }
+    add(LLM_STATE.pendingImages);
+    for (const id of Object.keys(LLM_EPHEMERAL_IMAGES)) if (!active.has(id)) delete LLM_EPHEMERAL_IMAGES[id];
+    if (typeof window.AndroidBridge?.pruneChatImages === 'function') {
+      window.AndroidBridge.pruneChatImages(JSON.stringify([...active]));
+    } else if (window.DeskMedia) {
+      window.DeskMedia.prune('chat', [...active]).catch(e => console.warn('清理聊天图片失败', e));
+    }
+  } catch (e) { console.warn('清理聊天图片失败', e); }
 }
 function llmPickChatImage() {
   if (LLM_STATE.generating) { toast('等当前回复完成后再添加图片'); return; }

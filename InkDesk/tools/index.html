@@ -3619,10 +3619,12 @@ body[data-page="artists"] .al-to-top:not([hidden]){
 }
 </style>
 <link rel="stylesheet" href="studio.css">
+<link rel="stylesheet" href="nai-studio.css">
 <link rel="stylesheet" href="desk-host.css">
 <link rel="stylesheet" href="desk-creative.css">
 <link rel="stylesheet" href="desk-chat.css">
 <link rel="stylesheet" href="desk-dialogs.css">
+<link rel="stylesheet" href="motion.css">
 </head>
 <body class="desk-desktop page-draw" data-desktop-mode="1" data-page="draw">
 
@@ -3694,6 +3696,65 @@ body[data-page="artists"] .al-to-top:not([hidden]){
 
     <!-- 生成坞固定在提示词输入区上方；向下滚动时吸附在页面顶部 -->
     <!-- 画师试验台入口紧邻主生成坞，试验台自身有独立提示词和生成按钮。 -->
+    <div class="nai-modes api-only" role="group" aria-label="提示词模式">
+      <div class="nai-switch">
+        <button type="button" id="naiStandardButton" aria-controls="singlePrompt" aria-pressed="true">常规</button>
+        <button type="button" id="naiModeButton" aria-controls="naiPromptPanel" aria-pressed="false">NAI 多角色</button>
+      </div>
+      <span id="naiRouteHint" aria-live="polite" hidden></span>
+    </div>
+    <section id="naiPromptPanel" aria-label="NAI 多角色提示词" hidden>
+      <p class="nai-hint">快捷词持续写入高亮框，点其他框切换。负面词全局生效。</p>
+      <div class="nai-card" data-nai-target="base">
+        <div class="nai-row">
+          <button type="button" class="nai-title" aria-controls="naiBase">Base</button>
+          <span class="nai-current" hidden>✓ 当前</span>
+          <small>人数 · 场景 · 构图</small>
+        </div>
+        <textarea id="naiBase" aria-label="Base 全局提示词" rows="2" placeholder="2girls, garden, wide shot…"></textarea>
+      </div>
+      <template id="naiCharacterTemplate">
+        <div class="nai-card">
+          <div class="nai-row">
+            <button type="button" class="nai-title"></button>
+            <span class="nai-current" hidden>✓ 当前</span>
+            <button type="button" class="nai-rename" title="重命名">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/></svg>
+            </button>
+            <button type="button" class="nai-remove" title="删除角色">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7m4-7v7"/></svg>
+            </button>
+          </div>
+          <textarea rows="2" placeholder="发型、穿着、表情和动作…"></textarea>
+        </div>
+      </template>
+      <div id="naiCharacters"></div>
+      <button id="naiAddCharacter" type="button">＋ 添加 Character</button>
+      <details class="nai-interaction">
+        <summary>角色互动</summary>
+        <div class="nai-pair">
+          <label>发起者<select id="naiSource" aria-label="发起者"></select></label>
+          <button type="button" id="naiSwap" aria-label="交换发起者与接收者" title="交换发起者与接收者">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>
+          </button>
+          <label>接收者<select id="naiReceiver" aria-label="接收者"></select></label>
+          <div class="nai-action-picker">
+            <input id="naiActionSearch" type="search" aria-label="搜索快捷互动词" aria-controls="naiActionTags" placeholder="搜索互动词，如牵手、hug" autocomplete="off">
+            <div id="naiActionTags" role="group" aria-label="快捷互动词"></div>
+          </div>
+          <div class="nai-action-entry">
+            <input id="naiAction" type="text" aria-label="互动标签" placeholder="点选或自填英文标签" autocomplete="off">
+            <button type="button" id="naiAddRelation">加入互动</button>
+          </div>
+          <span id="naiPairHint" hidden>请先添加至少两位角色</span>
+        </div>
+      </details>
+      <div class="nai-negative">
+        <label for="naiNegative">全局负向提示词</label>
+        <textarea id="naiNegative" rows="2" placeholder="lowres, worst quality…"></textarea>
+      </div>
+    </section>
+
     <!-- 单人模式 -->
     <div id="singlePrompt">
       <div class="card prompt-card prompt-positive">
@@ -3746,7 +3807,7 @@ body[data-page="artists"] .al-to-top:not([hidden]){
       </div>
     </div>
 
-    <button type="button" class="btn sl-send-studio" id="deskTransfer">发送提示词到本机工作流</button>
+    <button type="button" class="btn sl-send-studio" id="deskTransfer">预览并发送完整提示词到本机</button>
     <details class="studio-fold" id="drawParams">
       <summary>生成参数 <small id="drawSpec"></small></summary>
     <!-- 在线 API 模式专用：模型与后端选择 -->
@@ -3858,7 +3919,7 @@ body[data-page="artists"] .al-to-top:not([hidden]){
       <div class="al-card-head"><h3>画师目录<small>全部离线内置</small></h3><span class="al-pill"><b id="alTotal">—</b>位</span></div>
       <div class="al-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.2"/><path d="M15.4 15.4L20 20"/></svg>
-        <input type="text" id="alSearch" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="搜索画师名" aria-label="搜索画师名称">
+        <input type="text" id="alSearch" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="画师名、别名、@账号或 UID" aria-label="搜索画师名、多语言别名、平台账号、主页链接或 Pixiv UID" maxlength="512">
         <button type="button" id="alSearchClear" aria-label="清除搜索" hidden>×</button>
       </div>
       <div class="al-cats" id="alCats" role="group" aria-label="画师数据分类（全部选项直接可见）"></div>
@@ -3917,12 +3978,14 @@ body[data-page="artists"] .al-to-top:not([hidden]){
         </button>
         <button class="al-clear" id="alClear" type="button" disabled>清空</button>
       </div>
+      <div class="al-selection">
       <div class="al-ctx-summary" id="alCtxSummary" aria-live="polite">自动拼接画师串 · 改动实时生效</div>
       <div class="al-ctx-panel" id="alCtxPanel">
         <div class="al-prefix-static" id="alPrefix" aria-label="自动画师串前缀"></div>
         <div id="alWeightsEmpty" class="al-empty-note" style="padding:1px 2px 8px">从左侧目录选择画师，在这里调整权重。</div>
         <div id="alWeights"></div>
         <button type="button" class="al-more" id="alWeightsMore" aria-expanded="false" hidden>展开其余画师权重</button>
+      </div>
       </div>
       <details class="al-preset-box" id="alPresetPanel">
         <summary>画师组合预设<span class="al-pill" id="alPresetCount">0 组</span><small>分类 · 保存 · 载入</small></summary>
@@ -3989,6 +4052,8 @@ body[data-page="artists"] .al-to-top:not([hidden]){
         
         <p><b>分类是模型提示词的实验方式：</b>「约束 / 宽松 / 男性向宽松」是社区画廊名字，只表示该画师名被放进过哪一组测试，不保证在你选的模型、主体提示词和权重下复现同一效果。作品数旁的小数字是收录了几项试验（1–3），不是投票数，也不是推荐指数。</p>
         <p><b>合并口径：</b>快照和三组 V5 实测记录按规范化画师名取并集。实测里晚于快照或不在该快照中的名字也保留；仅在其中一组或多组出现、但没有对应快照作品数的，不显示作品数。未在这三项试验出现的快照画师仍可搜索、选择和调权，只是没有这三项实测标记。</p>
+        <p><b>画师搜索：</b>支持多语言别名、@账号、Pixiv UID 和主页链接。例如输入「米山舞」或「@yoneyamai」都可找到 yoneyama mai。用空格组合关键词，点选后只加入标准画师标签。</p>
+        <p><b>别名来源：</b><a href="https://huggingface.co/datasets/supercatdoing/booru_artists_merged" target="_blank" rel="noopener noreferrer">supercatdoing / booru_artists_merged</a>（2024-12，CC0），另从下方韩语词表整理部分署名。旧账号和别名可能不完整或已变更，重名时请核对标签。仅收录可唯一关联的 Pixiv UID。</p>
         <p><b>数据署名：</b>艺术家实测收录名来自 <a href="https://nax.moe" target="_blank" rel="noopener noreferrer">u/Carlyone 的 NovelAI Tag Experiments</a>（社区非官方实验，CC BY 4.0）；名称、作品数与许可信息来自 <a href="https://huggingface.co/datasets/mengod-hf/danbooru-tags-kr" target="_blank" rel="noopener noreferrer">mengod-hf / danbooru-tags-kr</a>（CC BY 4.0）。应用只内置文字目录，不包含来源图片。许可与完整来源也随安装包附带。</p>
       </div>
     </details>
@@ -4099,6 +4164,15 @@ body[data-page="artists"] .al-to-top:not([hidden]){
     </div>
 
     <div class="card tags-cat-card">
+      <div class="nai-assist-bar" id="naiAssistBar" hidden>
+        <div class="nai-assist-copy">
+          <strong>提示词辅助</strong>
+          <span id="naiAssistTagline">关闭 · 显示完整词库</span>
+        </div>
+        <button type="button" class="nai-assist-switch" id="naiTagAssist" role="switch" aria-checked="false" aria-label="提示词辅助筛选">
+          <span aria-hidden="true"></span>
+        </button>
+      </div>
       <div class="chips" id="catChips"></div>
     </div>
     </section>
@@ -4115,7 +4189,7 @@ body[data-page="artists"] .al-to-top:not([hidden]){
       <label for="deskNeg">负向提示词</label>
       <textarea id="deskNeg" placeholder="不想出现在画面中的内容" spellcheck="false"></textarea>
       <button class="btn primary" type="button" onclick="showPage('draw')">前往快捷绘图</button>
-      <button class="btn" type="button" id="deskTagTransfer">发送到本机工作流</button>
+      <button class="btn" type="button" id="deskTagTransfer">发送完整提示词到本机</button>
     </section>
   </div>
 
@@ -4389,14 +4463,14 @@ body[data-page="artists"] .al-to-top:not([hidden]){
         </div>
       </div>
       <label class="ux-setting-row" for="pageMotionToggle">
-        <span class="ux-setting-copy"><b>页面切换动画</b><small>导航指示条平滑移动，工作区随切换方向轻移淡入</small></span>
+        <span class="ux-setting-copy"><b>页面切换动画</b><small>切换页面时轻移淡入，展开和收起面板时平滑过渡</small></span>
         <input type="checkbox" id="pageMotionToggle" aria-describedby="pageMotionHelp">
       </label>
-      <div class="api-help" id="pageMotionHelp">跟随 Windows 动画效果设置。关闭后，页面和按钮直接切换。</div>
+      <div class="api-help" id="pageMotionHelp">关闭后直接切换。系统开启「减少动态效果」时自动停用。</div>
     </div>
 
     <div class="card about-card">
-      <div class="card-title">绘图台 Studio <span>8.0.8 · Windows</span></div>
+      <div class="card-title">绘图台 Studio <span>8.0.9 · Windows</span></div>
       <div class="api-help">
         <details style="margin:8px 0">
           <summary style="cursor:pointer;color:var(--txt);padding:8px 0">© 2026 AntarcticPitaya · MIT 许可</summary>
@@ -4649,9 +4723,11 @@ SOFTWARE.</div>
   <div style="color:var(--dim);font-size:13px" id="loadingText">连接中…</div>
 </div>
 
+<script src="motion.js"></script>
 <script src="dialog.js"></script>
 <script src="cselect.js"></script>
 <script src="tags.js"></script>
+<script src="nai-tags.js"></script>
 <script src="wf.js"></script>
 <script src="local_workflows.js"></script>
 <script src="desk-media.js"></script>
@@ -4659,11 +4735,15 @@ SOFTWARE.</div>
 <script src="artist-data.js"></script>
 <script src="artist-nsfw-data.js"></script>
 <script src="artist-pixiv-uid-data.js"></script>
+<script src="artist-search.js"></script>
 <script src="artist-lab.js"></script>
 <script src="skill-library.js"></script>
 <script src="llm-panel.js"></script>
 <script src="worldbooks.js"></script>
 <script src="app.js"></script>
+<script src="nai-studio.js"></script>
+<script src="drafts.js"></script>
+<script src="creative-backup.js"></script>
 <script src="desk-host.js"></script>
 <script src="desk-chat.js"></script>
 
